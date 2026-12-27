@@ -17,7 +17,7 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("KanbanAh")]
 [assembly: System.Reflection.AssemblyProduct("KanbanAh")]
 [assembly: System.Reflection.AssemblyCompany("bbbq0")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
 
 static class Program
 {
@@ -27,6 +27,7 @@ static class Program
     public static readonly string Data = Environment.GetEnvironmentVariable("KANBAN_TEST_DATA") ?? Path.Combine(Path.GetTempPath(), Id);
     static readonly string OldData = Environment.GetEnvironmentVariable("KANBAN_TEST_OLD") ?? "";
     const string OldId = "KanbanSyncTest";
+    public static readonly string Documents = Path.Combine(Data, "Documents");
 #else
     public const string Id = "KanbanAh";
     public const int TickMs = 20000;
@@ -35,6 +36,8 @@ static class Program
     // The app was called Kanban Sync before 1.0.
     const string OldId = "KanbanSync";
     static readonly string OldData = Path.Combine(Path.GetDirectoryName(Data), OldId);
+    public static readonly string Documents = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "KanbanAh");
 #endif
 
     [STAThread]
@@ -138,6 +141,46 @@ static class Program
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+    }
+}
+
+/// <summary>The boards file in Documents. A stamp says which version of it a caller has seen.</summary>
+static class DataFile
+{
+    static readonly string path = Path.Combine(Program.Documents, "kanban-data.json");
+
+    static string Stamp()
+    {
+        var f = new FileInfo(path);
+        return f.Exists ? f.LastWriteTimeUtc.Ticks + "/" + f.Length : null;
+    }
+
+    /// <summary>Includes the text only if the file is not the version already seen.</summary>
+    public static object Read(string seen)
+    {
+        string stamp = Stamp();
+        var r = new Dictionary<string, object> { { "path", path }, { "stamp", stamp } };
+        if (stamp != null && stamp != seen) r["text"] = File.ReadAllText(path);
+        return r;
+    }
+
+    /// <summary>Returns the new stamp, or null if the file changed since it was read.</summary>
+    public static string Write(string text, string seen)
+    {
+        if (Stamp() != seen) return null;
+        Directory.CreateDirectory(Program.Documents);
+        string temp = path + ".new"; // replaced in one step, so a power cut cannot leave half a file
+        File.WriteAllText(temp, text);
+        if (seen == null) File.Move(temp, path);
+        else File.Replace(temp, path, null);
+        return Stamp();
+    }
+
+    public static string SetAside()
+    {
+        string name = "kanban-data.damaged-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json";
+        File.Move(path, Path.Combine(Program.Documents, name));
+        return name;
     }
 }
 
@@ -456,6 +499,13 @@ class MainForm : Form
             case "status":
                 string tip = "KanbanAh: " + str("text");
                 tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+                return null;
+            case "readData": return await Task.Run(() => DataFile.Read(str("stamp")));
+            case "writeData": return await Task.Run(() => DataFile.Write(str("text"), str("stamp")));
+            case "setAsideData": return DataFile.SetAside();
+            case "openData":
+                Directory.CreateDirectory(Program.Documents);
+                Process.Start("explorer.exe", "\"" + Program.Documents + "\"");
                 return null;
             case "getAutoStart": return AutoStart;
             case "setAutoStart": SetAutoStart((bool)a["on"]); return AutoStart;

@@ -3,6 +3,8 @@ import * as M from '../js/model.js';
 import { SqliteFile, parseColumns } from '../js/sqlite.js';
 import { readKanbanTasker, importChanges, parseDateTime, parseReminder, detectDateOrder } from '../js/importer.js';
 import { sync } from '../js/onedrive.js';
+import * as todo from '../js/todo.js';
+import { keepFile, state as fileState } from '../js/file.js';
 
 const lines = [];
 let failed = 0;
@@ -39,7 +41,7 @@ await test('imports boards, columns and cards', async () => {
   M.applyChanges(recs, importChanges(recs, boards.slice(0, 2), 'mdy'));
   const [work, home] = M.boards(recs);
   const g = M.groupCards(recs, work.id);
-  eq(g.cols.map(c => [c.v.name, c.v.limit, c.v.done]), [['Backlog', 10, false], ['To Do', 10, false], ['In Progress', 10, false], ['Review', 10, false], ['Completed', 10, true]]);
+  eq(g.cols.map(c => [c.v.name, c.v.limit, c.v.done]), [['Backlog', undefined, false], ['To Do', undefined, false], ['In Progress', undefined, false], ['Review', undefined, false], ['Completed', undefined, true]]);
   const prog = g.groups.get(g.cols[2].id);
   eq(prog.map(c => c.v.title), ['First', 'Second'], 'ColumnIndex order');
   const { desc, board, column, pos, ...v } = prog[1].v;
@@ -253,6 +255,131 @@ await test('a corrupt OneDrive file is never overwritten', async () => {
   await syncAs(pc, api(c)).catch(e => { error = e; });
   eq([!!error, c.text], [true, 'garbage']);
 });
+
+// ---- Microsoft To Do ----
+
+const LIST = { id: 'L/1=', name: 'Errands' };
+const TASK = {
+  id: 'T1=', title: ' Buy  milk ', importance: 'high', status: 'notStarted', categories: ['Home'], createdDateTime: '2024-03-10T12:00:00.123Z',
+  body: { contentType: 'html', content: '<p>Two <b>litres</b></p><script>x()</scr' + 'ipt><p>Oat</p>' }, isReminderOn: true,
+  reminderDateTime: { dateTime: '2024-03-12T15:30:00.0000000', timeZone: 'UTC' }, dueDateTime: { dateTime: '2024-03-12T00:00:00.0000000', timeZone: 'UTC' },
+};
+await test('a To Do task keeps its details as a card', () => {
+  const v = todo.cardFrom(TASK, LIST, [{ displayName: 'Bag', isChecked: true }, { displayName: 'Pay', isChecked: false }]);
+  eq([v.title, v.desc, v.priority, v.tags, v.created, v.due], ['Buy milk', 'Two litres\nOat\n\n[x] Bag\n[ ] Pay', 'high', ['Home'], '2024-03-10', '2024-03-12']);
+  eq(v.todo, { list: 'L/1=', listName: 'Errands', id: 'T1=', created: '2024-03-10T12:00:00.123Z', reminder: '2024-03-12T15:30:00Z', repeats: false, files: false });
+  eq(todo.cardFrom({ id: 'x', title: 'Plain', importance: 'normal' }, LIST).priority, 'medium');
+});
+await test('To Do days stored as local midnight in UTC stay the same day', () => {
+  const midnight = new Date(2024, 6, 4).toISOString();
+  eq(todo.toDay({ dateTime: midnight.replace('Z', '0000'), timeZone: 'UTC' }), '2024-07-04');
+  eq([todo.toDay(null), todo.toDay({ dateTime: '2024-07-04T00:00:00.0000000', timeZone: 'Pacific Standard Time' })], [null, '2024-07-04']);
+});
+const linkedStore = () => {
+  const { recs, cols, board } = make(), store = { recs, commit: ch => M.applyChanges(recs, ch) }, sent = [];
+  const add = extra => { const ch = todo.addChanges(recs, cols[0], [todo.cardFrom({ ...TASK, ...extra }, LIST)]); store.commit(ch); return ch[0].id; };
+  const send = status => async (url, o) => { sent.push([url.split('/lists/')[1], o.method, JSON.parse(o.body).status]); return new Response('{}', { status }); };
+  const move = (id, col) => store.commit(M.moveCardChanges(recs, id, cols[col].id));
+  return { recs, board, store, sent, add, send, move };
+};
+await test('finishing a card completes its To Do task once, reopening reopens it', async () => {
+  const t = linkedStore(), id = t.add();
+  await todo.push(t.store, t.send(200));
+  eq(t.sent, [], 'nothing to report yet');
+  t.move(id, 4);
+  await todo.push(t.store, t.send(200));
+  await todo.push(t.store, t.send(200));
+  eq(t.sent, [['L%2F1%3D/tasks/T1%3D', 'PATCH', 'completed']]);
+  t.move(id, 0);
+  await todo.push(t.store, t.send(200));
+  eq(t.sent.at(-1)[2], 'notStarted');
+});
+await test('a failed To Do update is tried again, a missing task is not', async () => {
+  const t = linkedStore(), id = t.add();
+  t.move(id, 4);
+  let error;
+  await todo.push(t.store, t.send(503)).catch(e => { error = e; });
+  eq([!!error, t.recs[id].v.todoDone], [true, false]);
+  eq(await todo.push(t.store, t.send(404)), ['Buy milk']);
+  eq(await todo.push(t.store, t.send(404)), []);
+});
+await test('deleting an open card leaves its To Do task alone; repeating tasks are never reopened', async () => {
+  const t = linkedStore(), a = t.add(), b = t.add({ id: 'T2', recurrence: {} });
+  eq([...todo.linkedTasks(t.recs)], [['T1=', 'B'], ['T2', 'B']]);
+  t.store.commit([{ id: a, kind: 'card', set: { deleted: true } }]);
+  eq([...todo.linkedTasks(t.recs).keys()], ['T2'], 'can be picked again');
+  t.move(b, 4);
+  await todo.push(t.store, t.send(200));
+  t.move(b, 0);
+  await todo.push(t.store, t.send(200));
+  t.move(b, 4);
+  await todo.push(t.store, t.send(200));
+  eq(t.sent.map(s => s[2]), ['completed']);
+});
+
+// ---- Boards file ----
+
+const disk = () => ({ text: null, v: 0, writes: 0, aside: [], beforeWrite: null });
+const pcOn = (d, recs = {}) => {
+  const seen = [], pc = { recs, pending: 0, problems: [], onChange: fn => seen.push(fn), markPending: () => { pc.pending++; } };
+  pc.commit = ch => { M.applyChanges(recs, ch); seen.forEach(fn => fn()); };
+  pc.mergeIn = async other => { const r = M.mergeInto(recs, other); if (r.changed) seen.forEach(fn => fn()); return r; };
+  const stamp = () => (d.text === null ? null : `s${d.v}`);
+  pc.run = keepFile(pc, {
+    wait: 1, onProblem: p => pc.problems.push(p),
+    call: async (method, a) => {
+      if (method === 'readData') return { path: 'p', stamp: stamp(), ...(d.text !== null && stamp() !== a.stamp && { text: d.text }) };
+      if (method === 'setAsideData') { d.aside.push(d.text); d.text = null; return 'damaged.json'; }
+      d.beforeWrite?.();
+      if (a.stamp !== stamp()) return null;
+      d.text = a.text;
+      d.v++;
+      d.writes++;
+      return stamp();
+    },
+  });
+  return pc;
+};
+await test('boards are saved to the file, and only when something changed', async () => {
+  const d = disk(), empty = pcOn(d);
+  await empty.run();
+  eq(d.text, null, 'no file before there are boards');
+  const one = make(), pc = pcOn(d, one.recs);
+  await pc.run();
+  await pc.run();
+  eq([M.parseDoc(d.text), d.writes], [one.recs, 1]);
+  pc.commit([{ id: one.board, kind: 'board', set: { name: 'New' } }]);
+  await new Promise(r => setTimeout(r, 50));
+  eq([M.parseDoc(d.text)[one.board].v.name, d.writes], ['New', 2]);
+  await empty.run();
+  eq([M.parseDoc(M.serialize(empty.recs)), empty.pending, d.writes], [one.recs, 1, 2], 'a fresh PC gets the boards back');
+});
+await test('two PCs sharing the boards file keep both edits', async () => {
+  const d = disk(), one = make(), a = pcOn(d, one.recs);
+  one.add('x');
+  await a.run();
+  const b = pcOn(d);
+  await b.run();
+  a.commit([{ id: 'x', kind: 'card', set: { title: 'a' } }]);
+  d.beforeWrite = () => { d.beforeWrite = null; const o = M.parseDoc(d.text); M.applyChanges(o, [{ id: 'x', kind: 'card', set: { desc: 'b' } }]); d.text = M.serialize(o); d.v++; };
+  await a.run();
+  await b.run();
+  eq([a.recs.x.v.title, a.recs.x.v.desc, b.recs.x.v.title, b.recs.x.v.desc], ['a', 'b', 'a', 'b']);
+  const writes = d.writes;
+  for (let i = 0; i < 4; i++) { await a.run(); await b.run(); }
+  eq(d.writes, writes, 'they settle');
+});
+await test('a damaged boards file is kept aside; a newer one is left alone', async () => {
+  const d = disk(), pc = pcOn(d, make().recs);
+  d.text = 'garbage';
+  await pc.run();
+  eq([d.aside, pc.problems.length, M.parseDoc(d.text)], [['garbage'], 1, pc.recs]);
+  d.text = '{"app":"kanbanah","version":99,"recs":{}}';
+  d.v++;
+  await pc.run();
+  eq([d.text.includes('99'), !!fileState.error, d.aside.length], [true, true, 1]);
+});
+
 for (const [k, v] of saved) if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v);
 
 lines.push('', failed ? `${failed} FAILED` : 'ALL PASSED');

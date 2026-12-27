@@ -15,10 +15,11 @@ boards from Kanban Tasker.
 
 ## Features
 
-- Several boards with notes; add, rename, reorder, collapse and delete columns; card limits
+- Several boards with notes; add, rename, reorder, collapse and delete columns. No limit on boards, columns or cards
 - Cards with description, priority, tags, start/due/finish dates, due time and reminder
 - Drag with the mouse, or press and hold on a touch screen. Alt+arrow keys also move the focused card
 - Search, priority filter, calendar of due dates, light and dark themes, undo for deletions
+- Pick tasks from Microsoft To Do; finishing the card completes the task there too
 - Import of Kanban Tasker databases, plus backup and restore
 - Sync through your personal OneDrive, merged field by field
 
@@ -39,7 +40,10 @@ PC lacks it.
   icon by the clock to open it, or right-click it for **Sync now** and **Quit**.
 - Windows may tuck the icon under the **^** arrow. Drag it out to keep it visible.
 - **Settings > Start with Windows** starts it hidden each time you sign in.
-- Boards and the encrypted sign-in are stored in `%LOCALAPPDATA%\KanbanAh`.
+- Boards are saved in `Documents\KanbanAh\kanban-data.json`, about a second after each
+  change. **Settings > Open folder** shows it. The file is merged, never just
+  overwritten, and a reinstalled app picks its boards up from it.
+- The app's working copy and the encrypted sign-in are in `%LOCALAPPDATA%\KanbanAh`.
 - Boards from Kanban Sync, the app's name before 1.0, are copied over on first start.
 
 ### iPhone
@@ -74,7 +78,22 @@ value to copy, and connects.
 - To ship a build that skips these steps, put the client ID in [js/config.js](js/config.js).
   It is a public identifier, not a secret.
 - The registration's name becomes the folder name in OneDrive. The app can only
-  open that folder.
+  open that folder. It also asks for access to your To Do tasks.
+
+## Add tasks from Microsoft To Do
+
+Connect as above, then choose **Add from To Do**, pick a list, tick tasks and choose
+a column.
+
+- The card keeps the title, notes, steps, categories (as tags), importance, start and
+  due dates, and the date the task was created.
+- When the card is finished, by moving it to a finished column or giving it a finish
+  date, the task is completed in To Do. Reopening the card reopens the task, except
+  for repeating tasks.
+- Only that direction is synced: completing or editing the task in To Do does not
+  change the card, and deleting an unfinished card does not touch the task.
+- Reminders stay in To Do, so you are not reminded twice. The card shows their time.
+- Files stay in To Do. Moving a task to another list there breaks its link to the card.
 
 ## Import from Kanban Tasker
 
@@ -109,8 +128,8 @@ regional format, so check the date order shown in the import window.
 
 ### Known limits
 
-- Not yet tried with a real OneDrive account or on a physical iPhone. Sync is
-  tested against stand-ins for Microsoft's sign-in and file services.
+- Not yet tried with a real OneDrive or To Do account, or on a physical iPhone. Both
+  are tested against stand-ins for Microsoft's services.
 - The native iPhone app is untested. The Home Screen app was checked at phone size in Edge.
 - Boards can't be shared between people.
 - Deleted cards are hidden, not erased, so deletions can sync. Their text stays in
@@ -136,7 +155,7 @@ and the [Inno Setup](https://jrsoftware.org/isinfo.php) compiler into `build\pac
 
 | Command | What it checks |
 |---|---|
-| `python tests\run.py` | Database import, merging and sync, in headless Edge |
+| `python tests\run.py` | Database import, merging, sync, To Do and the boards file, in headless Edge |
 | `python desktop\test.py <folder>` | The Windows program: tray, hidden sync, sign-in, restarts |
 | `desktop\test-installer.ps1 <folder>` | Install, update while running, uninstall |
 | `sh ios/test.sh` | The iPhone app in the simulator |
@@ -150,6 +169,8 @@ and the [Inno Setup](https://jrsoftware.org/isinfo.php) compiler into `build\pac
 |---|---|
 | [js/model.js](js/model.js), [js/store.js](js/store.js) | Records, merging, ordering, on-device storage |
 | [js/onedrive.js](js/onedrive.js), [js/setup.js](js/setup.js) | Sign-in, sync and the guided setup |
+| [js/todo.js](js/todo.js) | Microsoft To Do |
+| [js/file.js](js/file.js) | The boards file in Documents (Windows) |
 | [js/sqlite.js](js/sqlite.js), [js/importer.js](js/importer.js) | Reading Kanban Tasker databases |
 | [js/app.js](js/app.js), [js/ui.js](js/ui.js), [js/drag.js](js/drag.js) | Screens, dialogs, dragging |
 | [js/host.js](js/host.js) | Link between the screens and the native apps |

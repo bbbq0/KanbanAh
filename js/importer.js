@@ -86,20 +86,20 @@ export function importChanges(recs, chosen, order) {
 
     const byName = new Map();
     let colPos = 0;
-    const addColumn = (name, limit) => {
+    const addColumn = name => {
       const id = newId(), key = name.trim().toLowerCase();
       const col = { id, done: looksDone(name) };
-      out.push({ id, kind: 'column', set: { board: boardId, name, pos: ++colPos, limit, done: col.done } });
+      out.push({ id, kind: 'column', set: { board: boardId, name, pos: ++colPos, done: col.done } });
       if (!byName.has(key)) byName.set(key, col);
       return col;
     };
     // Databases from before column editing (2021) have no column rows.
-    if (b.columns.length) for (const c of b.columns) addColumn(str(c.columnname) || 'Untitled', Math.max(0, +c.maxtasklimit || 0));
-    else for (const name of DEFAULT_COLUMNS) addColumn(name, 10);
+    if (b.columns.length) for (const c of b.columns) addColumn(str(c.columnname) || 'Untitled');
+    else DEFAULT_COLUMNS.forEach(addColumn);
 
     b.tasks.forEach((t, i) => {
       const category = str(t.category).trim();
-      const col = byName.get(category.toLowerCase()) ?? addColumn(category || 'Uncategorized', 0);
+      const col = byName.get(category.toLowerCase()) ?? addColumn(category || 'Uncategorized');
       const priority = str(t.colorkey).toLowerCase();
       const due = parseDateTime(t.duedate, order).date;
       out.push({

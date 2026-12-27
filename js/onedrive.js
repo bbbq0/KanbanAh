@@ -1,12 +1,13 @@
 // Personal OneDrive sync. Signs in with OAuth 2.0 + PKCE (no server, no secret)
-// and only requests the app's own folder: OneDrive > Apps > <app registration name>.
+// and only requests the app's own folder (OneDrive > Apps > <app registration name>)
+// and Microsoft To Do, see todo.js.
 import { CLIENT_ID } from './config.js';
 import { parseDoc, serialize } from './model.js';
 import { isNative, call } from './host.js';
 
 const AUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const FILE = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/kanban-data.json';
-const SCOPE = 'openid profile offline_access Files.ReadWrite.AppFolder';
+const SCOPE = 'openid profile offline_access Files.ReadWrite.AppFolder Tasks.ReadWrite';
 
 export class SignInNeeded extends Error {}
 
@@ -105,7 +106,7 @@ async function accessToken() {
   return requestToken({ grant_type: 'refresh_token', refresh_token: t.refresh });
 }
 
-async function graph(url, opts = {}) {
+export async function graph(url, opts = {}) {
   const token = await accessToken();
   const res = await fetch(url, {
     cache: 'no-store', ...opts,
@@ -120,7 +121,7 @@ async function graph(url, opts = {}) {
   return res;
 }
 
-const fail = async (res, what) => {
+export const fail = async (res, what) => {
   const body = await res.json().catch(() => null);
   return new Error(`${what} (${res.status}${body?.error?.message ? `: ${body.error.message}` : ''}).`);
 };

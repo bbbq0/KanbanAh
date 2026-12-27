@@ -14,7 +14,7 @@ final class OneDriveAuth: NSObject {
     private struct Saved: Codable { var clientId: String; var refresh: String }
 
     private static let authority = "https://login.microsoftonline.com/consumers/oauth2/v2.0"
-    private static let scope = "openid profile offline_access Files.ReadWrite.AppFolder"
+    private static let scope = "openid profile offline_access Files.ReadWrite.AppFolder Tasks.ReadWrite"
     private static let redirect = "kanbanah://auth"
 
     var window: () -> UIWindow? = { nil }
