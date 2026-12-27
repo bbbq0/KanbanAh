@@ -1,0 +1,722 @@
+import * as M from './model.js';
+import * as store from './store.js';
+import * as od from './onedrive.js';
+import { readKanbanTasker, importChanges } from './importer.js';
+import { h, icon, iconButton, toast, dialog, field, select } from './ui.js';
+import * as drag from './drag.js';
+import { platform, isNative, call, onHost } from './host.js';
+import { setupView } from './setup.js';
+
+const { recs, commit } = store;
+const root = document.getElementById('app');
+const prefs = JSON.parse(localStorage.getItem('ks.prefs') ?? '{}');
+const savePrefs = () => localStorage.setItem('ks.prefs', JSON.stringify(prefs));
+prefs.folded ??= {};
+
+const view = { mode: 'board', query: '', priority: '', month: null, day: M.localDate(), drawer: false, adding: null, draft: '' };
+
+const currentBoard = () => {
+  const all = M.boards(recs);
+  return all.find(b => b.id === prefs.board) ?? all[0] ?? null;
+};
+const openBoard = id => { prefs.board = id; savePrefs(); view.drawer = false; view.adding = null; render(); };
+
+const PRIORITIES = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
+const REMINDERS = [['', 'None'], ['0', 'At due time'], ['5', '5 minutes before'], ['10', '10 minutes before'], ['15', '15 minutes before'],
+  ['60', '1 hour before'], ['120', '2 hours before'], ['1440', '1 day before'], ['2880', '2 days before']];
+
+const prettyDate = (s, opts = { month: 'short', day: 'numeric' }) => {
+  const [y, m, d] = s.split('-').map(Number);
+  if (y !== new Date().getFullYear()) opts = { ...opts, year: 'numeric' };
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, opts);
+};
+const prettyTime = t => {
+  const [hh, mm] = t.split(':').map(Number);
+  return new Date(2000, 0, 1, hh, mm).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+};
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** Commit with an Undo button. */
+function commitUndoable(changes, message) {
+  const undo = commit(changes);
+  toast(message, { label: 'Undo', run: () => commit(undo) });
+}
+
+// ---- Rendering ----
+
+let stopDrag = null, renderQueued = false, lastBoard = null;
+
+function render() {
+  // Redrawing would drop the card being dragged; drag's onEnd redraws.
+  if (drag.dragging) { renderQueued = true; return; }
+  renderQueued = false;
+  const board = currentBoard();
+  const same = lastBoard === `${board?.id}/${view.mode}`;
+  const scroll = {};
+  if (same) for (const el of root.querySelectorAll('[data-scroll]')) scroll[el.dataset.scroll] = [el.scrollLeft, el.scrollTop];
+  const active = document.activeElement;
+  const focus = root.contains(active) && active.dataset.focus
+    ? { key: active.dataset.focus, sel: active.matches('input,textarea') ? [active.selectionStart, active.selectionEnd] : null } : null;
+
+  stopDrag?.();
+  stopDrag = null;
+  root.replaceChildren(
+    sidebar(board),
+    h('div', { class: 'scrim', hidden: !view.drawer, onclick: () => { view.drawer = false; render(); } }),
+    h('main', null, topbar(board), !board ? welcome() : view.mode === 'calendar' ? calendar(board) : boardView(board)));
+  root.classList.toggle('drawer-open', view.drawer);
+
+  for (const el of root.querySelectorAll('[data-scroll]')) {
+    const s = scroll[el.dataset.scroll];
+    if (s) [el.scrollLeft, el.scrollTop] = s;
+  }
+  if (focus) {
+    const el = root.querySelector(`[data-focus="${focus.key}"]`);
+    el?.focus({ preventScroll: true });
+    if (focus.sel) el?.setSelectionRange(...focus.sel);
+  }
+  lastBoard = `${board?.id}/${view.mode}`;
+  const area = root.querySelector('.board');
+  if (area) {
+    stopDrag = drag.enableDrag(area, {
+      onDrop: (card, col, before) => commit(M.moveCardChanges(recs, card, col, before)),
+      onEnd: () => { if (renderQueued) render(); },
+    });
+  }
+}
+
+function sidebar(board) {
+  return h('nav', { class: 'sidebar', 'aria-label': 'Boards', 'data-scroll': 'nav' },
+    h('div', { class: 'side-head' }, h('strong', null, 'Boards'), iconButton('plus', 'New board', () => boardDialog())),
+    h('ul', null, M.boards(recs).map(b => h('li', null,
+      h('button', { type: 'button', class: 'board-link', 'aria-current': b.id === board?.id ? 'page' : null, title: b.v.notes || null, onclick: () => openBoard(b.id) },
+        h('span', { class: 'name' }, b.v.name), h('span', { class: 'count' }, M.cardsOfBoard(recs, b.id).length))))),
+    h('span', { class: 'grow' }),
+    h('button', { type: 'button', class: 'side-action', onclick: pickImport }, icon('board'), 'Import Kanban Tasker'),
+    h('button', { type: 'button', class: 'side-action', onclick: settingsDialog }, icon('gear'), 'Settings'));
+}
+
+function topbar(board) {
+  return h('header', { class: 'topbar' },
+    iconButton('menu', 'Boards', () => { view.drawer = !view.drawer; render(); }, { class: 'icon-btn only-narrow' }),
+    h('div', { class: 'title' }, h('h1', { title: board?.v.notes || null }, board?.v.name ?? 'KanbanAh'),
+      board && iconButton('edit', 'Edit board', () => boardDialog(board))),
+    board && h('div', { class: 'filters' },
+      h('label', { class: 'search' }, icon('search'), h('input', {
+        type: 'search', placeholder: 'Search cards', 'aria-label': 'Search cards', 'data-focus': 'search', value: view.query,
+        oninput: e => { view.query = e.target.value; if (!e.isComposing) render(); }, oncompositionend: render,
+      })),
+      select([['', 'All priorities'], ...PRIORITIES], view.priority, {
+        'aria-label': 'Filter by priority', 'data-focus': 'priority', onchange: e => { view.priority = e.target.value; render(); },
+      })),
+    board && iconButton(view.mode === 'board' ? 'calendar' : 'board', view.mode === 'board' ? 'Show calendar' : 'Show board',
+      () => { view.mode = view.mode === 'board' ? 'calendar' : 'board'; render(); }),
+    syncButton());
+}
+
+function welcome() {
+  return h('section', { class: 'welcome' },
+    h('h2', null, 'No boards yet'),
+    h('p', null, 'Start a new board, bring your boards over from Kanban Tasker, or connect OneDrive if you already use this app on another device.'),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'primary', onclick: () => boardDialog() }, 'New board'),
+      h('button', { type: 'button', onclick: pickImport }, 'Import Kanban Tasker'),
+      h('button', { type: 'button', onclick: () => connect() }, 'Connect OneDrive')));
+}
+
+const matches = card => {
+  if (view.priority && card.v.priority !== view.priority) return false;
+  const q = view.query.trim().toLowerCase();
+  return !q || [card.v.title, card.v.desc, ...(card.v.tags ?? [])].some(s => String(s ?? '').toLowerCase().includes(q));
+};
+
+function boardView(board) {
+  const { cols, groups } = M.groupCards(recs, board.id);
+  return h('div', { class: 'board', 'data-scroll': 'board' },
+    cols.map(col => column(col, groups.get(col.id))),
+    h('button', { type: 'button', class: 'add-column', onclick: () => columnDialog(board) }, icon('plus'), 'Add column'));
+}
+
+function column(col, cards) {
+  const folded = !!prefs.folded[col.id];
+  const toggle = () => { prefs.folded[col.id] = !folded || undefined; savePrefs(); render(); };
+  const { limit } = col.v;
+  const full = limit > 0 && cards.length >= limit;
+  const count = h('span', { class: `count${full ? ' full' : ''}`, title: full ? 'At its card limit' : null }, limit ? `${cards.length}/${limit}` : cards.length);
+  if (folded) {
+    return h('section', { class: 'column folded', 'data-id': col.id, 'aria-label': col.v.name },
+      h('button', { type: 'button', class: 'unfold', title: `Expand ${col.v.name}`, 'aria-expanded': 'false', onclick: toggle }, count, h('span', null, col.v.name)),
+      h('div', { class: 'cards' }));
+  }
+  const shown = cards.filter(matches);
+  return h('section', { class: 'column', 'data-id': col.id, 'aria-label': col.v.name },
+    h('header', null, h('h2', null, col.v.name), count, h('span', { class: 'grow' }),
+      iconButton('fold', `Collapse ${col.v.name}`, toggle),
+      iconButton('more', `Edit column ${col.v.name}`, () => columnDialog(currentBoard(), col))),
+    h('div', { class: 'cards', 'data-scroll': col.id }, shown.map(cardView),
+      shown.length < cards.length && h('p', { class: 'hidden-note' }, `${plural(cards.length - shown.length, 'card')} hidden by filter`)),
+    view.adding === col.id ? quickAdd(col, cards) : h('button', {
+      type: 'button', class: 'add-card', onclick: () => {
+        view.adding = col.id;
+        view.draft = '';
+        render();
+        root.querySelector('[data-focus=quick]').focus();
+      },
+    }, icon('plus'), 'Add card'));
+}
+
+function quickAdd(col, cards) {
+  const stop = () => { view.adding = null; view.draft = ''; render(); };
+  const add = () => {
+    const title = view.draft.trim();
+    if (!title) return stop();
+    view.draft = '';
+    commit([{ id: M.newId(), kind: 'card', set: blankCard(col, cards, title) }]);
+    root.querySelector('[data-focus=quick]')?.scrollIntoView({ block: 'nearest' });
+    const list = root.querySelector(`[data-scroll="${col.id}"]`);
+    if (list) list.scrollTop = list.scrollHeight;
+  };
+  return h('form', { class: 'quick', onsubmit: e => { e.preventDefault(); add(); } },
+    h('input', {
+      placeholder: 'Card title', 'aria-label': 'New card title', 'data-focus': 'quick', value: view.draft, enterkeyhint: 'done', autocomplete: 'off',
+      oninput: e => { view.draft = e.target.value; }, onkeydown: e => { if (e.key === 'Escape') stop(); },
+    }),
+    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary' }, 'Add'),
+      h('button', { type: 'button', onclick: () => { const t = view.draft; stop(); cardDialog(null, col, t); } }, 'More details'),
+      iconButton('close', 'Cancel', stop)));
+}
+
+const blankCard = (col, cards, title) => ({
+  board: col.v.board, column: col.id, pos: (cards.at(-1)?.v.pos ?? 0) + 1, title, desc: '', priority: 'low', tags: [],
+  created: M.localDate(), start: null, due: null, dueTime: null, reminder: null, finish: col.v.done ? M.localDate() : null,
+});
+
+function cardView(card) {
+  const { v } = card, done = M.isFinished(recs, card), late = M.isOverdue(recs, card);
+  return h('article', {
+    class: `card${done ? ' done' : ''}`, 'data-id': card.id, 'data-focus': card.id, tabindex: 0, role: 'button', 'aria-label': v.title,
+    onclick: () => cardDialog(card),
+    onkeydown: e => {
+      if (e.target !== e.currentTarget) return;
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cardDialog(card); }
+      if (e.altKey && e.key.startsWith('Arrow')) { e.preventDefault(); nudge(card, e.key); }
+    },
+  },
+  h('h3', null, v.title),
+  v.desc && h('p', { class: 'desc' }, v.desc.slice(0, 400)),
+  v.tags?.length > 0 && h('div', { class: 'tags' }, v.tags.map(t => h('span', { class: 'tag' }, t))),
+  h('div', { class: 'meta' },
+    h('span', { class: `priority ${v.priority}` }, PRIORITIES.find(p => p[0] === v.priority)?.[1] ?? 'Low'),
+    v.due && !v.finish && h('span', { class: late ? 'late' : null }, `${late ? 'Overdue' : 'Due'} ${prettyDate(v.due)}${v.dueTime ? `, ${prettyTime(v.dueTime)}` : ''}`),
+    v.finish && h('span', null, `Finished ${prettyDate(v.finish)}`)));
+}
+
+/** Alt+arrow keys move the focused card. */
+function nudge(card, key) {
+  const { cols, groups } = M.groupCards(recs, card.v.board);
+  const ci = cols.findIndex(c => groups.get(c.id).includes(card)), list = groups.get(cols[ci].id), i = list.indexOf(card);
+  if (key === 'ArrowUp' && i > 0) commit(M.moveCardChanges(recs, card.id, cols[ci].id, list[i - 1].id));
+  if (key === 'ArrowDown' && i < list.length - 1) commit(M.moveCardChanges(recs, card.id, cols[ci].id, list[i + 2]?.id));
+  const to = cols[ci + (key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : 0)];
+  if (to && to !== cols[ci]) commit(M.moveCardChanges(recs, card.id, to.id, groups.get(to.id)[i]?.id));
+  root.querySelector(`[data-focus="${card.id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function calendar(board) {
+  const byDay = Map.groupBy ? Map.groupBy(M.cardsOfBoard(recs, board.id).filter(c => c.v.due && matches(c)), c => c.v.due) : groupDue(board);
+  const [y, m] = (view.month ?? view.day.slice(0, 7)).split('-').map(Number);
+  const first = new Date(y, m - 1, 1), today = M.localDate();
+  const shift = n => { view.month = M.localDate(new Date(y, m - 1 + n, 1)).slice(0, 7); render(); };
+  const cells = Array.from({ length: Math.ceil((first.getDay() + new Date(y, m, 0).getDate()) / 7) * 7 }, (_, i) => new Date(y, m - 1, 1 - first.getDay() + i));
+  const byTime = (a, b) => (a.v.dueTime ?? '99').localeCompare(b.v.dueTime ?? '99');
+  const picked = (byDay.get(view.day) ?? []).sort(byTime);
+  return h('div', { class: 'calendar', 'data-scroll': 'cal' },
+    h('div', { class: 'cal-head' }, h('h2', null, first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })), h('span', { class: 'grow' }),
+      h('button', { type: 'button', onclick: () => { view.day = today; view.month = null; render(); } }, 'Today'),
+      iconButton('left', 'Previous month', () => shift(-1)), iconButton('right', 'Next month', () => shift(1))),
+    h('div', { class: 'cal-grid' },
+      cells.slice(0, 7).map(d => h('div', { class: 'dow' }, d.toLocaleDateString(undefined, { weekday: 'short' }))),
+      cells.map(d => {
+        const key = M.localDate(d), due = (byDay.get(key) ?? []).sort(byTime);
+        return h('button', {
+          type: 'button', class: `day${d.getMonth() !== m - 1 ? ' other' : ''}${key === today ? ' today' : ''}`, 'aria-pressed': String(key === view.day),
+          'data-focus': key, 'aria-label': `${prettyDate(key, { month: 'long', day: 'numeric' })}, ${plural(due.length, 'card')} due`,
+          onclick: () => { view.day = key; view.month = key.slice(0, 7); render(); },
+        }, h('span', { class: 'num' }, d.getDate()),
+        due.slice(0, 3).map(c => h('span', { class: `pip ${c.v.priority}${M.isFinished(recs, c) ? ' done' : ''}` }, h('span', null, c.v.title))),
+        due.length > 3 && h('span', { class: 'extra' }, `+${due.length - 3}`));
+      })),
+    h('h3', null, `Due ${prettyDate(view.day, { weekday: 'long', month: 'long', day: 'numeric' })}`),
+    picked.length ? h('div', { class: 'day-list' }, picked.map(cardView)) : h('p', { class: 'muted' }, 'Nothing due this day.'));
+}
+function groupDue(board) {
+  const map = new Map();
+  for (const c of M.cardsOfBoard(recs, board.id)) if (c.v.due && matches(c)) map.set(c.v.due, [...(map.get(c.v.due) ?? []), c]);
+  return map;
+}
+
+// ---- Dialogs ----
+
+function boardDialog(board) {
+  const name = h('input', { value: board?.v.name ?? '', maxlength: 200, required: true });
+  const notes = h('textarea', { rows: 4, value: board?.v.notes ?? '' });
+  const start = [name.value, notes.value].join('\0');
+  dialog({
+    title: board ? 'Edit board' : 'New board', submit: board ? 'Save' : 'Create board',
+    body: [field('Name', name), field('Notes', notes)],
+    isDirty: () => [name.value, notes.value].join('\0') !== start,
+    onsubmit: () => {
+      if (!name.value.trim()) { name.focus(); toast('Give the board a name.'); return false; }
+      const set = { name: name.value.trim(), notes: notes.value };
+      if (board) commit([{ id: board.id, kind: 'board', set }]);
+      else {
+        const changes = M.newBoardChanges(recs, set.name, set.notes);
+        view.mode = 'board';
+        commit(changes);
+        openBoard(changes[0].id);
+      }
+    },
+    danger: board && {
+      label: 'Delete board',
+      run: () => {
+        const n = M.cardsOfBoard(recs, board.id).length;
+        if (!confirm(`Delete "${board.v.name}" and its ${plural(n, 'card')}?`)) return false;
+        commitUndoable([{ id: board.id, kind: 'board', set: { deleted: true } }], `Deleted ${board.v.name}`);
+      },
+    },
+  });
+}
+
+function columnDialog(board, col) {
+  const cols = M.columnsOf(recs, board.id);
+  const name = h('input', { value: col?.v.name ?? '', maxlength: 200 });
+  const limit = h('input', { type: 'number', min: 0, max: 999, inputmode: 'numeric', value: col?.v.limit ?? 10 });
+  const done = h('input', { type: 'checkbox', checked: !!col?.v.done });
+  const place = select([...cols.filter(c => c !== col).map((c, i) => [String(i), `Before ${c.v.name}`]), ['end', 'At the end']],
+    col && cols.at(-1) !== col ? String(cols.indexOf(col)) : 'end');
+  const placeStart = place.value;
+  const snap = () => [name.value, limit.value, done.checked, place.value].join('\0');
+  const start = snap();
+  dialog({
+    title: col ? 'Edit column' : 'New column', submit: col ? 'Save' : 'Add column',
+    body: [field('Name', name), field('Card limit', limit, 'The count turns red at this number. 0 means no limit.'), field('Position', place),
+      h('label', { class: 'check' }, done, 'Cards here are finished')],
+    isDirty: () => snap() !== start,
+    onsubmit: () => {
+      if (!name.value.trim()) { name.focus(); toast('Give the column a name.'); return false; }
+      const set = { name: name.value.trim(), limit: Math.max(0, Math.floor(+limit.value) || 0), done: done.checked };
+      let renumber = [];
+      if (!col || place.value !== placeStart) {
+        const others = cols.filter(c => c !== col);
+        const at = M.positionAt(others, place.value === 'end' ? others.length : +place.value);
+        set.pos = at.pos;
+        renumber = at.renumber;
+      }
+      if (!col) set.board = board.id;
+      commit([...renumber, { id: col?.id ?? M.newId(), kind: 'column', set }]);
+    },
+    danger: col && {
+      label: 'Delete column',
+      run: () => {
+        if (cols.length === 1) { toast('A board needs at least one column.'); return false; }
+        const cards = M.groupCards(recs, board.id).groups.get(col.id);
+        const drop = { id: col.id, kind: 'column', set: { deleted: true } };
+        if (!cards.length) return void commitUndoable([drop], `Deleted ${col.v.name}`);
+        const others = cols.filter(c => c !== col);
+        const to = select([...others.map(c => [c.id, `Move them to ${c.v.name}`]), ['', 'Delete them too']], others[0].id);
+        dialog({
+          title: `Delete ${col.v.name}?`, submit: 'Delete column',
+          body: [field(`What should happen to its ${plural(cards.length, 'card')}?`, to)],
+          onsubmit: () => {
+            let pos = to.value ? M.groupCards(recs, board.id).groups.get(to.value).at(-1)?.v.pos ?? 0 : 0;
+            commitUndoable([drop, ...cards.map(c => ({
+              id: c.id, kind: 'card', set: to.value ? { column: to.value, pos: ++pos } : { deleted: true },
+            }))], `Deleted ${col.v.name}`);
+          },
+        });
+      },
+    },
+  });
+}
+
+function cardDialog(card, col, draftTitle = '') {
+  const v = card?.v ?? blankCard(col, M.groupCards(recs, col.v.board).groups.get(col.id), draftTitle);
+  const input = (type, value) => h('input', { type, value: value ?? '' });
+  const title = h('textarea', { rows: 2, value: v.title, maxlength: 1000, class: 'title-input' });
+  const desc = h('textarea', { rows: 6, value: v.desc ?? '' });
+  const priority = select(PRIORITIES, v.priority);
+  const start = input('date', v.start), due = input('date', v.due), dueTime = input('time', v.dueTime), finish = input('date', v.finish);
+  const reminder = select(REMINDERS, String(v.reminder ?? ''));
+
+  // A card in a column deleted elsewhere is shown in, and saved to, the first column.
+  const home = recs[v.column]?.v.deleted || !recs[v.column] ? M.columnsOf(recs, v.board)[0]?.id : v.column;
+  const place = h('select', null, M.boards(recs).map(b =>
+    h('optgroup', { label: b.v.name }, M.columnsOf(recs, b.id).map(c => h('option', { value: c.id }, c.v.name)))));
+  place.value = home;
+
+  let tags = [...(v.tags ?? [])];
+  const known = [...new Set(M.cardsOfBoard(recs, v.board).flatMap(c => c.v.tags ?? []))].sort();
+  const tagBox = h('div', { class: 'tags' });
+  const tagInput = h('input', {
+    placeholder: 'Add a tag', list: 'known-tags', 'aria-label': 'Add a tag', enterkeyhint: 'done', autocomplete: 'off',
+    onkeydown: e => { if ((e.key === 'Enter' && !e.isComposing) || e.key === ',') { e.preventDefault(); addTags(); } },
+    onblur: () => addTags(),
+  });
+  const addTags = () => {
+    const fresh = tagInput.value.split(',').map(s => s.trim()).filter(Boolean);
+    if (!fresh.length) return;
+    tags = [...new Set([...tags, ...fresh])];
+    tagInput.value = '';
+    drawTags();
+  };
+  const drawTags = () => tagBox.replaceChildren(...tags.map(t => h('span', { class: 'tag' }, t,
+    h('button', { type: 'button', 'aria-label': `Remove tag ${t}`, onclick: () => { tags = tags.filter(x => x !== t); drawTags(); } }, '×'))));
+  drawTags();
+
+  const collect = () => ({
+    title: title.value.replace(/\s+/g, ' ').trim(), desc: desc.value, priority: priority.value, tags,
+    start: start.value || null, due: due.value || null, dueTime: (due.value && dueTime.value) || null,
+    reminder: due.value && reminder.value !== '' ? +reminder.value : null, finish: finish.value || null,
+  });
+  const before = JSON.stringify(collect());
+
+  dialog({
+    title: card ? 'Edit card' : 'New card', submit: card ? 'Save' : 'Add card', wide: true,
+    isDirty: () => JSON.stringify(collect()) !== before || place.value !== home || !!tagInput.value,
+    body: [
+      field('Title', title), field('Description', desc),
+      h('div', { class: 'grid' }, field('Column', place), field('Priority', priority)),
+      h('div', { class: 'field' }, h('span', null, 'Tags'), tagBox, tagInput, h('datalist', { id: 'known-tags' }, known.map(t => h('option', { value: t })))),
+      h('div', { class: 'grid' }, field('Due date', due), field('Due time', dueTime), field('Reminder', reminder), field('Start date', start), field('Finish date', finish)),
+      card && h('p', { class: 'muted' }, [
+        v.created && `Created ${prettyDate(v.created)}`,
+        v.start && !v.finish && v.start <= M.localDate() && `${plural(Math.round((new Date(M.localDate()) - new Date(v.start)) / 864e5), 'day')} in progress`,
+      ].filter(Boolean).join(' · ')),
+    ],
+    onsubmit: () => {
+      addTags();
+      const now = collect();
+      if (!now.title) { title.focus(); toast('Give the card a title.'); return false; }
+      if (now.reminder !== null && !now.dueTime) { dueTime.focus(); toast('A reminder needs a due time.'); return false; }
+      if (!card) {
+        const target = recs[place.value];
+        const cards = M.groupCards(recs, target.v.board).groups.get(target.id);
+        const base = blankCard(target, cards, now.title);
+        commit([{ id: M.newId(), kind: 'card', set: { ...base, ...now, finish: now.finish ?? base.finish } }]);
+        return;
+      }
+      // Save only what was edited here, so changes synced in meanwhile survive.
+      const old = JSON.parse(before);
+      const set = Object.fromEntries(Object.entries(now).filter(([k, x]) => JSON.stringify(x) !== JSON.stringify(old[k])));
+      const changes = [];
+      if (place.value !== home) {
+        const move = M.moveCardChanges(recs, card.id, place.value);
+        Object.assign(move.at(-1).set, set);
+        changes.push(...move);
+      } else if (Object.keys(set).length) changes.push({ id: card.id, kind: 'card', set });
+      if (changes.length) commit(changes);
+      if (now.reminder !== null) askNotifications();
+    },
+    danger: card && { label: 'Delete card', run: () => commitUndoable([{ id: card.id, kind: 'card', set: { deleted: true } }], 'Card deleted') },
+  });
+  if (!card) title.focus();
+}
+
+// ---- Import and backup ----
+
+const pickFiles = (multiple, done) => {
+  // No "accept" filter: iPhone would grey out .db files.
+  const input = h('input', { type: 'file', multiple, hidden: true, onchange: () => { input.remove(); if (input.files.length) done([...input.files]); } });
+  document.body.append(input);
+  input.click();
+};
+
+function pickImport() {
+  view.drawer = false;
+  render();
+  pickFiles(true, async files => {
+    try {
+      const wal = files.find(f => /-wal$/i.test(f.name));
+      const db = files.find(f => f !== wal && !/-shm$/i.test(f.name));
+      if (!db) throw new Error('Choose the .db file as well as the -wal file.');
+      importDialog(readKanbanTasker(await db.arrayBuffer(), wal ? await wal.arrayBuffer() : null));
+    } catch (e) {
+      toast(`Could not import: ${e.message}`, null, 10);
+    }
+  });
+}
+
+function importDialog({ boards, dates }) {
+  const names = new Set(M.boards(recs).map(b => b.v.name));
+  const rows = boards.map(b => {
+    const dup = names.has(b.name);
+    return { b, box: h('input', { type: 'checkbox', checked: !dup && !b.orphan }), dup };
+  });
+  const order = select([['mdy', 'Month / day / year'], ['dmy', 'Day / month / year']], dates.order);
+  if (!boards.length) return toast('That database has no boards in it.');
+  dialog({
+    title: 'Import from Kanban Tasker', submit: 'Import',
+    body: [
+      h('div', { class: 'import-list' }, rows.map(({ b, box, dup }) => h('label', { class: 'check' }, box,
+        h('span', null, b.name, h('small', null, `${plural(b.tasks.length, 'card')}${dup ? ' · a board with this name already exists' : ''}${b.orphan ? ' · not visible in Kanban Tasker' : ''}`))))),
+      field('Dates in this file are written as', order, dates.certain ? 'Detected from the file.' : 'Could not tell from the file. Check that this matches the PC it came from.'),
+      h('p', { class: 'muted' }, 'Boards are added alongside your existing ones.'),
+    ],
+    onsubmit: () => {
+      const chosen = rows.filter(r => r.box.checked).map(r => r.b);
+      if (!chosen.length) { toast('Choose at least one board.'); return false; }
+      const changes = importChanges(recs, chosen, order.value);
+      view.mode = 'board';
+      commitUndoable(changes, `Imported ${plural(chosen.length, 'board')} and ${plural(changes.filter(c => c.kind === 'card').length, 'card')}`);
+      openBoard(changes[0].id);
+    },
+  });
+}
+
+function saveBackup() {
+  const url = URL.createObjectURL(new Blob([M.serialize(recs)], { type: 'application/json' }));
+  const a = h('a', { href: url, download: `kanban-backup-${M.localDate()}.json` });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+const restoreBackup = () => pickFiles(false, async ([file]) => {
+  try {
+    const old = Object.values(M.parseDoc(await file.text()));
+    if (!confirm(`Restore ${file.name}? Cards in the backup go back to how they were then. Cards added since are kept.`)) return;
+    commitUndoable(old.map(r => ({ id: r.id, kind: r.kind, set: { ...r.v, deleted: r.v.deleted ?? false } })), 'Backup restored');
+  } catch (e) {
+    toast(`Could not restore: ${e.message}`, null, 10);
+  }
+});
+
+// ---- Settings and sync ----
+
+function settingsDialog() {
+  view.drawer = false;
+  render();
+  const body = h('div');
+  const dlg = dialog({ title: 'Settings', body });
+  const autoBox = h('input', { type: 'checkbox', onchange: e => call('setAutoStart', { on: e.target.checked }).then(on => { autoBox.checked = on; }).catch(x => toast(x.message)) });
+  const autoStart = h('label', { class: 'check' }, autoBox, h('span', null, 'Start with Windows', h('small', null, 'Starts hidden in the notification area and keeps syncing.')));
+  if (platform === 'windows') call('getAutoStart').then(on => { autoBox.checked = on; }).catch(console.error);
+  const draw = () => {
+    const acct = od.account();
+    body.replaceChildren(
+      h('h3', null, 'OneDrive'),
+      ...(acct ? [
+        h('p', null, `Connected as ${acct.name}. ${syncText()}.`),
+        status.error && h('p', { class: 'problem' }, status.error),
+        h('div', { class: 'row' },
+          status.state === 'signin' ? h('button', { type: 'button', class: 'primary', onclick: () => connect().then(draw) }, 'Sign in again')
+            : h('button', { type: 'button', class: 'primary', onclick: async () => { await syncNow(); draw(); } }, 'Sync now'),
+          h('button', { type: 'button', onclick: () => {
+            if (!confirm('Disconnect OneDrive on this device? Your boards stay here and in OneDrive.')) return;
+            od.signOut();
+            setStatus('off');
+            draw();
+          } }, 'Disconnect')),
+      ] : [
+        h('p', { class: 'muted' }, 'Keeps your boards the same on every device.'),
+        setupView({ signIn: startSignIn, onDone: draw }),
+      ].filter(Boolean)),
+      h('h3', null, 'Data'),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', onclick: () => { dlg.close(); pickImport(); } }, 'Import Kanban Tasker'),
+        h('button', { type: 'button', onclick: saveBackup }, 'Save backup'),
+        h('button', { type: 'button', onclick: restoreBackup }, 'Restore backup')),
+      h('h3', null, 'Appearance'),
+      select([['', 'Match device'], ['light', 'Light'], ['dark', 'Dark']], prefs.theme ?? '', {
+        'aria-label': 'Theme', onchange: e => { prefs.theme = e.target.value; savePrefs(); applyTheme(); },
+      }),
+      h('h3', null, 'Reminders'),
+      h('p', { class: 'muted' }, {
+        windows: 'Reminders appear as Windows notifications, also while the window is hidden.',
+        ios: 'Reminders appear as notifications, also while the app is closed.',
+        web: 'Reminders appear while the app is open.',
+      }[platform]),
+      ...(platform === 'windows' ? [h('h3', null, 'Windows'), autoStart] : []),
+      ...(!isNative && 'Notification' in window && Notification.permission === 'default'
+        ? [h('button', { type: 'button', onclick: async () => { await askNotifications(); draw(); } }, 'Turn on notifications')] : []));
+  };
+  draw();
+}
+
+const applyTheme = () => { document.documentElement.dataset.theme = prefs.theme ?? ''; };
+
+const status = { state: 'off', at: null, error: '' };
+function syncText() {
+  switch (status.state) {
+    case 'off': return 'Not syncing';
+    case 'busy': return 'Syncing…';
+    case 'signin': return 'Sign in again to sync';
+    case 'offline': return 'Offline, will sync later';
+    case 'error': return 'Sync failed';
+  }
+  return store.pendingToken() ? 'Changes waiting to sync' : 'Synced';
+}
+function syncButton() {
+  return h('button', {
+    type: 'button', class: `sync ${status.state}`, title: status.error || (status.at ? `Last synced ${status.at.toLocaleTimeString()}` : null),
+    onclick: () => {
+      if (status.state === 'off') settingsDialog();
+      else if (status.state === 'signin') connect();
+      else syncNow(true);
+    },
+  }, icon('cloud'), h('span', null, syncText()));
+}
+function setStatus(state, error = '') {
+  Object.assign(status, { state, error });
+  if (state === 'ok') status.at = new Date();
+  if (isNative) call('status', { text: syncText() }).catch(console.error);
+  root.querySelector('.sync')?.replaceWith(syncButton());
+}
+
+async function startSignIn(silent = false) {
+  await store.persist();
+  if (await od.signIn({ silent })) { // a native app; a browser leaves the page instead
+    toast('OneDrive connected');
+    await syncNow();
+  } else await new Promise(() => {}); // the page is about to go
+}
+
+async function connect(silent = false) {
+  if (!od.clientId()) return settingsDialog();
+  try {
+    if (platform === 'windows') toast('Finish signing in in your browser.', null, 12);
+    await startSignIn(silent);
+  } catch (e) {
+    toast(`Could not sign in: ${e.message}`, null, 10);
+  }
+}
+
+let syncTimer, running = null;
+const syncSoon = (ms = 2500) => { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, ms); };
+
+function syncNow(loud = false) {
+  if (!od.account()) return;
+  if (running) { syncSoon(); return running; }
+  return running = (async () => {
+    if (!navigator.onLine) return setStatus('offline');
+    setStatus('busy');
+    try {
+      await od.sync(store);
+      setStatus('ok');
+    } catch (e) {
+      if (e instanceof od.SignInNeeded) setStatus('signin', e.message);
+      else if (!navigator.onLine) setStatus('offline');
+      else {
+        setStatus('error', e.message);
+        if (loud === true) toast(e.message, null, 10);
+      }
+    }
+  })().finally(() => { running = null; });
+}
+
+// ---- Reminders ----
+
+// iPhone delivers these itself, also while the app is closed.
+let planned = '';
+function planReminders() {
+  if (platform !== 'ios') return;
+  const now = Date.now(), items = [];
+  for (const card of M.boards(recs).flatMap(b => M.cardsOfBoard(recs, b.id))) {
+    const { v } = card;
+    if (v.reminder === null || v.reminder === undefined || !v.due || !v.dueTime || M.isFinished(recs, card)) continue;
+    const at = M.dueMoment(v).getTime() - v.reminder * 60000;
+    if (at > now) items.push({ card: card.id, at, title: v.title, text: `Due ${prettyDate(v.due)}, ${prettyTime(v.dueTime)}` });
+  }
+  items.sort((a, b) => a.at - b.at).splice(60); // iPhone keeps at most 64
+  const plan = JSON.stringify(items);
+  if (plan === planned) return;
+  planned = plan;
+  call('plan', { items }).catch(e => { planned = ''; console.error(e); });
+}
+
+async function askNotifications() {
+  if (platform === 'ios') await call('askNotifications').catch(console.error);
+  if (!isNative && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
+}
+
+function checkReminders() {
+  const now = Date.now(), fired = JSON.parse(localStorage.getItem('ks.fired') ?? '{}');
+  let changed = false;
+  for (const k of Object.keys(fired)) if (now - fired[k] > 7 * 864e5) { delete fired[k]; changed = true; }
+  for (const card of M.boards(recs).flatMap(b => M.cardsOfBoard(recs, b.id))) {
+    const { v } = card;
+    if (v.reminder === null || v.reminder === undefined || !v.due || !v.dueTime || M.isFinished(recs, card)) continue;
+    const at = M.dueMoment(v).getTime() - v.reminder * 60000, key = `${card.id}@${at}`;
+    if (now < at || now - at > 864e5 || fired[key]) continue;
+    fired[key] = now;
+    changed = true;
+    const text = `Due ${prettyDate(v.due)}, ${prettyTime(v.dueTime)}`;
+    toast(`${v.title}: ${text}`, { label: 'Open', run: () => { if (!recs[card.id].v.deleted) cardDialog(recs[card.id]); } }, 30);
+    if (platform === 'windows') call('notify', { title: v.title, text, card: card.id }).catch(console.error);
+    else if (!isNative && 'Notification' in window && Notification.permission === 'granted') {
+      navigator.serviceWorker?.getRegistration().then(r => r?.showNotification(v.title, { body: text, tag: key, icon: 'icons/icon-192.png' })).catch(console.error);
+    }
+  }
+  if (changed) localStorage.setItem('ks.fired', JSON.stringify(fired));
+}
+
+// ---- Start ----
+
+applyTheme();
+store.onChange(render);
+store.onChange(planReminders);
+store.configure({ afterCommit: () => { if (od.account()) syncSoon(); }, onError: e => toast(`Could not save on this device: ${e.message}`, null, 15) });
+
+let signedIn = false;
+try {
+  signedIn = await od.handleRedirect();
+} catch (e) {
+  toast(`OneDrive sign-in failed: ${e.message}`, null, 15);
+}
+try {
+  await store.reload();
+} catch (e) {
+  toast(`Could not open this device's storage: ${e.message}`, null, 15);
+}
+render();
+if (signedIn) toast('OneDrive connected');
+navigator.storage?.persist?.();
+if (!isNative && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+
+if (od.account()) {
+  await syncNow();
+  // Microsoft ends browser sign-ins after 24 hours. If the Microsoft session is
+  // still alive this renews it without typing; try at most once an hour.
+  const last = +localStorage.getItem('ks.autoSignIn') || 0;
+  if (!isNative && status.state === 'signin' && navigator.onLine && Date.now() - last > 36e5 && !document.querySelector('dialog') && !view.adding) {
+    localStorage.setItem('ks.autoSignIn', Date.now());
+    await connect(true);
+  }
+}
+checkReminders();
+planReminders();
+if (isNative) {
+  onHost('sync', () => syncNow());
+  onHost('openCard', id => {
+    const card = recs[id];
+    if (!card || card.v.deleted || document.querySelector('dialog')) return;
+    openBoard(card.v.board);
+    cardDialog(card);
+  });
+  call('ready').catch(console.error);
+}
+if (platform === 'windows') {
+  // Driven by the Windows app, because page timers slow down while hidden.
+  let ticks = 0;
+  onHost('tick', () => { checkReminders(); if (++ticks % 3 === 0) syncNow(); });
+} else {
+  setInterval(checkReminders, 20000);
+  setInterval(() => { if (!document.hidden) syncNow(); }, 60000);
+}
+addEventListener('online', () => syncNow());
+addEventListener('offline', () => { if (od.account()) setStatus('offline'); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { render(); checkReminders(); syncNow(); }
+  else if (store.pendingToken()) syncNow();
+});

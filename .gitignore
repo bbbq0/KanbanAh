@@ -1,0 +1,14 @@
+# Compiled files, downloaded packages and local test data
+/build/
+/tests/fixtures/
+__pycache__/
+xcuserdata/
+*.xcuserstate
+*.log
+.vs/
+.vscode/
+.claude/
+.DS_Store
+
+# Local work notes
+/CONTENTS.md

@@ -1,0 +1,28 @@
+# Kept apart from the Windows build, because GitHub's Mac machines can take long to start.
+name: iPhone
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["ios/**", "js/**", "css/**", "index.html", ".github/workflows/iphone.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  iphone:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test in the simulator
+        run: sh ios/test.sh
+      - name: Build for iPhone
+        run: sh ios/build.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: KanbanAh-iPhone
+          path: |
+            build/KanbanAh-iPhone-unsigned.ipa
+            build/ios/*.png
