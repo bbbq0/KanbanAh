@@ -1,28 +1,72 @@
 # Kept apart from the Windows build, because GitHub's Mac machines can take long to start.
+# GitHub cancels a job that gets no Mac within about 15 minutes, so the schedule tries again
+# until a Mac has built the newest code on the "iphone" branch, whether it passed or failed.
 name: iPhone
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "17 3,9,15,21 * * *"
   push:
-    paths: ["ios/**", "js/**", "css/**", "index.html", ".github/workflows/iphone.yml"]
+    paths: ["ios/**", "js/**", "css/**", "index.html"]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.find.outputs.sha }}
+      needed: ${{ steps.find.outputs.needed }}
+    steps:
+      - name: See whether this code still needs a Mac
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/iphone" --jq .object.sha)
+          fi
+          names=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.artifacts[].name')
+          needed=true
+          case "$names" in *"KanbanAh-iPhone-$sha"*) needed=false ;; esac
+          echo "Code $sha needs a Mac: $needed"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
   iphone:
-    runs-on: macos-latest
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.sha }}
       - name: Build and test in the simulator
-        run: sh ios/test.sh
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          sh ios/test.sh 2>&1 | tee "$RUNNER_TEMP/logs/test.log"
       - name: Build for iPhone
-        run: sh ios/build.sh
+        run: sh ios/build.sh 2>&1 | tee "$RUNNER_TEMP/logs/build.log"
+      - name: Keep the logs with the results
+        if: always()
+        run: mkdir -p build/ios && cp "$RUNNER_TEMP"/logs/*.log build/ios/
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: KanbanAh-iPhone
+          name: KanbanAh-iPhone-${{ needs.check.outputs.sha }}-${{ matrix.os }}
           path: |
             build/KanbanAh-iPhone-unsigned.ipa
             build/ios/*.png
+            build/ios/*.log
