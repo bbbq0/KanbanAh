@@ -24,6 +24,7 @@ const PATHS = {
   calendar: 'M5 6h14v14H5zM5 10h14M9 3.5V7M15 3.5V7',
   board: 'M4 5h4.5v14H4zM10 5h4.5v9H10zM16 5h4v6h-4z',
   cloud: 'M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.1 11.1 3.5 3.5 0 0 0 7 18z',
+  check: 'M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M8.5 12.2l2.4 2.4 4.6-5',
   left: 'M15 5l-7 7 7 7',
   right: 'M9 5l7 7-7 7',
   edit: 'M4 20h4L19 9l-4-4L4 16z',

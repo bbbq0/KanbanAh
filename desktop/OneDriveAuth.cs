@@ -28,7 +28,7 @@ class OneDriveAuth
 #else
     const string Authority = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
 #endif
-    const string Scope = "openid profile offline_access Files.ReadWrite.AppFolder";
+    const string Scope = "openid profile offline_access Files.ReadWrite.AppFolder Tasks.ReadWrite";
     static readonly byte[] Purpose = Encoding.UTF8.GetBytes("KanbanAh.OneDrive.1");
     static readonly HttpClient http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
 

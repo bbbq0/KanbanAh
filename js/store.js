@@ -48,6 +48,7 @@ export async function persist() {
 
 // A fresh token per change, so finishing a sync only clears changes it included.
 export const pendingToken = () => localStorage.getItem('ks.pending');
+export const markPending = () => localStorage.setItem('ks.pending', `${Date.now()}-${Math.random()}`);
 export const clearPending = token => { if (pendingToken() === token) localStorage.removeItem('ks.pending'); };
 
 let afterCommit = () => {}, onError = console.error;
@@ -58,15 +59,18 @@ export function commit(changes) {
   const undo = applyChanges(recs, changes);
   notify();
   persist().then(() => {
-    localStorage.setItem('ks.pending', `${Date.now()}-${Math.random()}`);
+    markPending();
     afterCommit();
   }).catch(onError);
   return undo;
 }
 
-/** Merge records from OneDrive. Returns whether OneDrive's copy needs updating. */
-export async function mergeRemote(remote) {
-  const { changed, behind } = mergeInto(recs, remote);
-  if (changed) { notify(); await persist(); }
-  return behind;
+/** Merge another copy. changed: this device gained something. behind: that copy lacks something. */
+export async function mergeIn(other) {
+  const result = mergeInto(recs, other);
+  if (result.changed) { notify(); await persist(); }
+  return result;
 }
+
+/** Merge records from OneDrive. Returns whether OneDrive's copy needs updating. */
+export const mergeRemote = async remote => (await mergeIn(remote)).behind;

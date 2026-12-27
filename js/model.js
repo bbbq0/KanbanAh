@@ -29,7 +29,7 @@ export function parseDoc(text) {
   if (!isObj(doc) || !['kanbanah', 'kanban-sync'].includes(doc.app) || !isObj(doc.recs)) {
     throw new Error('This is not a KanbanAh data file.');
   }
-  if (doc.version > FORMAT) throw new Error('This data was saved by a newer version of the app. Reload to update.');
+  if (doc.version > FORMAT) throw Object.assign(new Error('This data was saved by a newer version of the app. Update KanbanAh to open it.'), { newer: true });
   const recs = {};
   for (const [id, r] of Object.entries(doc.recs)) {
     if (!ID.test(id) || !isObj(r) || r.id !== id || !KINDS.has(r.kind) || !isObj(r.v) || !isObj(r.t)
@@ -110,6 +110,13 @@ export const boards = recs => live(recs, 'board').sort(byPos);
 export const columnsOf = (recs, boardId) => live(recs, 'column').filter(c => c.v.board === boardId).sort(byPos);
 export const cardsOfBoard = (recs, boardId) => live(recs, 'card').filter(c => c.v.board === boardId).sort(byPos);
 
+/** Board id -> number of cards, in one pass, so many boards stay quick. */
+export function cardCounts(recs) {
+  const n = new Map();
+  for (const c of live(recs, 'card')) n.set(c.v.board, (n.get(c.v.board) ?? 0) + 1);
+  return n;
+}
+
 /**
  * Cards grouped by column. A card whose column was deleted on another device
  * is shown in the first column instead of disappearing.
@@ -132,7 +139,7 @@ export function newBoardChanges(recs, name, notes = '', columnNames = DEFAULT_CO
   return [
     { id, kind: 'board', set: { name, notes, pos: (last?.v.pos ?? 0) + 1 } },
     ...columnNames.map((n, i) => ({
-      id: newId(), kind: 'column', set: { board: id, name: n, pos: i + 1, limit: 10, done: looksDone(n) },
+      id: newId(), kind: 'column', set: { board: id, name: n, pos: i + 1, done: looksDone(n) },
     })),
   ];
 }

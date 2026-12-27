@@ -106,7 +106,7 @@ export function setupView({ signIn, onDone }) {
     };
     show(3, 'Connect to OneDrive', [
       error && h('p', { class: 'problem', role: 'alert' }, error),
-      h('p', null, 'Sign in and let the app use its own folder. It cannot see your other files.'),
+      h('p', null, 'Sign in and accept two requests: the app\'s own OneDrive folder, and your Microsoft To Do tasks. It cannot see your other files, and it changes a task only when you finish or reopen its card.'),
       h('div', { class: 'row' }, button('Connect OneDrive', go, 'primary'), !od.isBuiltInId() && button('Back', enterId)),
       (error || mine > 0) && help(),
     ]);

@@ -1,6 +1,8 @@
 import * as M from './model.js';
 import * as store from './store.js';
 import * as od from './onedrive.js';
+import * as todo from './todo.js';
+import * as file from './file.js';
 import { readKanbanTasker, importChanges } from './importer.js';
 import { h, icon, iconButton, toast, dialog, field, select } from './ui.js';
 import * as drag from './drag.js';
@@ -86,12 +88,14 @@ function render() {
 }
 
 function sidebar(board) {
+  const counts = M.cardCounts(recs);
   return h('nav', { class: 'sidebar', 'aria-label': 'Boards', 'data-scroll': 'nav' },
     h('div', { class: 'side-head' }, h('strong', null, 'Boards'), iconButton('plus', 'New board', () => boardDialog())),
     h('ul', null, M.boards(recs).map(b => h('li', null,
       h('button', { type: 'button', class: 'board-link', 'aria-current': b.id === board?.id ? 'page' : null, title: b.v.notes || null, onclick: () => openBoard(b.id) },
-        h('span', { class: 'name' }, b.v.name), h('span', { class: 'count' }, M.cardsOfBoard(recs, b.id).length))))),
+        h('span', { class: 'name' }, b.v.name), h('span', { class: 'count' }, counts.get(b.id) ?? 0))))),
     h('span', { class: 'grow' }),
+    h('button', { type: 'button', class: 'side-action', onclick: todoDialog }, icon('check'), 'Add from To Do'),
     h('button', { type: 'button', class: 'side-action', onclick: pickImport }, icon('board'), 'Import Kanban Tasker'),
     h('button', { type: 'button', class: 'side-action', onclick: settingsDialog }, icon('gear'), 'Settings'));
 }
@@ -140,9 +144,7 @@ function boardView(board) {
 function column(col, cards) {
   const folded = !!prefs.folded[col.id];
   const toggle = () => { prefs.folded[col.id] = !folded || undefined; savePrefs(); render(); };
-  const { limit } = col.v;
-  const full = limit > 0 && cards.length >= limit;
-  const count = h('span', { class: `count${full ? ' full' : ''}`, title: full ? 'At its card limit' : null }, limit ? `${cards.length}/${limit}` : cards.length);
+  const count = h('span', { class: 'count' }, cards.length);
   if (folded) {
     return h('section', { class: 'column folded', 'data-id': col.id, 'aria-label': col.v.name },
       h('button', { type: 'button', class: 'unfold', title: `Expand ${col.v.name}`, 'aria-expanded': 'false', onclick: toggle }, count, h('span', null, col.v.name)),
@@ -208,7 +210,8 @@ function cardView(card) {
   h('div', { class: 'meta' },
     h('span', { class: `priority ${v.priority}` }, PRIORITIES.find(p => p[0] === v.priority)?.[1] ?? 'Low'),
     v.due && !v.finish && h('span', { class: late ? 'late' : null }, `${late ? 'Overdue' : 'Due'} ${prettyDate(v.due)}${v.dueTime ? `, ${prettyTime(v.dueTime)}` : ''}`),
-    v.finish && h('span', null, `Finished ${prettyDate(v.finish)}`)));
+    v.finish && h('span', null, `Finished ${prettyDate(v.finish)}`),
+    v.todo && h('span', { title: `From ${v.todo.listName} in Microsoft To Do` }, 'To Do')));
 }
 
 /** Alt+arrow keys move the focused card. */
@@ -290,21 +293,20 @@ function boardDialog(board) {
 function columnDialog(board, col) {
   const cols = M.columnsOf(recs, board.id);
   const name = h('input', { value: col?.v.name ?? '', maxlength: 200 });
-  const limit = h('input', { type: 'number', min: 0, max: 999, inputmode: 'numeric', value: col?.v.limit ?? 10 });
   const done = h('input', { type: 'checkbox', checked: !!col?.v.done });
   const place = select([...cols.filter(c => c !== col).map((c, i) => [String(i), `Before ${c.v.name}`]), ['end', 'At the end']],
     col && cols.at(-1) !== col ? String(cols.indexOf(col)) : 'end');
   const placeStart = place.value;
-  const snap = () => [name.value, limit.value, done.checked, place.value].join('\0');
+  const snap = () => [name.value, done.checked, place.value].join('\0');
   const start = snap();
   dialog({
     title: col ? 'Edit column' : 'New column', submit: col ? 'Save' : 'Add column',
-    body: [field('Name', name), field('Card limit', limit, 'The count turns red at this number. 0 means no limit.'), field('Position', place),
+    body: [field('Name', name), field('Position', place),
       h('label', { class: 'check' }, done, 'Cards here are finished')],
     isDirty: () => snap() !== start,
     onsubmit: () => {
       if (!name.value.trim()) { name.focus(); toast('Give the column a name.'); return false; }
-      const set = { name: name.value.trim(), limit: Math.max(0, Math.floor(+limit.value) || 0), done: done.checked };
+      const set = { name: name.value.trim(), done: done.checked };
       let renumber = [];
       if (!col || place.value !== placeStart) {
         const others = cols.filter(c => c !== col);
@@ -339,6 +341,13 @@ function columnDialog(board, col) {
   });
 }
 
+const columnSelect = value => {
+  const el = h('select', null, M.boards(recs).map(b =>
+    h('optgroup', { label: b.v.name }, M.columnsOf(recs, b.id).map(c => h('option', { value: c.id }, c.v.name)))));
+  el.value = value;
+  return el;
+};
+
 function cardDialog(card, col, draftTitle = '') {
   const v = card?.v ?? blankCard(col, M.groupCards(recs, col.v.board).groups.get(col.id), draftTitle);
   const input = (type, value) => h('input', { type, value: value ?? '' });
@@ -350,9 +359,7 @@ function cardDialog(card, col, draftTitle = '') {
 
   // A card in a column deleted elsewhere is shown in, and saved to, the first column.
   const home = recs[v.column]?.v.deleted || !recs[v.column] ? M.columnsOf(recs, v.board)[0]?.id : v.column;
-  const place = h('select', null, M.boards(recs).map(b =>
-    h('optgroup', { label: b.v.name }, M.columnsOf(recs, b.id).map(c => h('option', { value: c.id }, c.v.name)))));
-  place.value = home;
+  const place = columnSelect(home);
 
   let tags = [...(v.tags ?? [])];
   const known = [...new Set(M.cardsOfBoard(recs, v.board).flatMap(c => c.v.tags ?? []))].sort();
@@ -391,6 +398,11 @@ function cardDialog(card, col, draftTitle = '') {
       card && h('p', { class: 'muted' }, [
         v.created && `Created ${prettyDate(v.created)}`,
         v.start && !v.finish && v.start <= M.localDate() && `${plural(Math.round((new Date(M.localDate()) - new Date(v.start)) / 864e5), 'day')} in progress`,
+      ].filter(Boolean).join(' · ')),
+      v.todo && h('p', { class: 'muted' }, [
+        `From ${v.todo.listName} in Microsoft To Do, which is updated when this card is finished`,
+        v.todo.reminder && `To Do reminds you ${new Date(v.todo.reminder).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`,
+        v.todo.repeats && 'Repeats in To Do', v.todo.files && 'Has files in To Do',
       ].filter(Boolean).join(' · ')),
     ],
     onsubmit: () => {
@@ -492,6 +504,94 @@ const restoreBackup = () => pickFiles(false, async ([file]) => {
   }
 });
 
+// ---- Microsoft To Do ----
+
+async function todoDialog() {
+  view.drawer = false;
+  render();
+  if (!od.account()) { toast('Connect your Microsoft account first.'); return settingsDialog(); }
+  const board = currentBoard();
+  if (!board) return toast('Create a board first, so there is somewhere to put the tasks.');
+  const cols = M.columnsOf(recs, board.id), place = columnSelect((cols.find(c => !c.v.done) ?? cols[0]).id);
+  const chosen = new Map(), linked = todo.linkedTasks(recs);
+  const which = h('select', { 'aria-label': 'To Do list', disabled: true });
+  const find = h('input', { type: 'search', placeholder: 'Search tasks', 'aria-label': 'Search tasks', oninput: () => draw() });
+  const box = h('div', { class: 'import-list todo-list' }), note = h('p', { class: 'muted', role: 'status' }, 'Loading your lists…');
+  const all = h('button', { type: 'button', onclick: () => { shown().forEach(t => chosen.set(t.id, { task: t, list })); draw(); } }, 'Select all');
+  const none = h('button', { type: 'button', onclick: () => { chosen.clear(); draw(); } }, 'Clear');
+  let lists = [], list = null, tasks = [], busy = false;
+
+  const shown = (withLinked = false) => {
+    const q = find.value.trim().toLowerCase();
+    return tasks.filter(t => (withLinked || !linked.has(t.id)) && (!q || t.title?.toLowerCase().includes(q)));
+  };
+  const count = () => { note.textContent = !tasks.length ? 'No open tasks in this list.' : `${plural(chosen.size, 'task')} selected`; };
+  const draw = () => {
+    box.replaceChildren(...shown(true).map(t => {
+      const at = linked.get(t.id), due = todo.toDay(t.dueDateTime);
+      return h('label', { class: 'check' }, h('input', {
+        type: 'checkbox', checked: chosen.has(t.id) || !!at, disabled: !!at,
+        onchange: e => { if (e.target.checked) chosen.set(t.id, { task: t, list }); else chosen.delete(t.id); count(); },
+      }), h('span', null, t.title || 'Untitled', h('small', null, [
+        at && `Already on ${at}`, t.importance === 'high' && 'Important', due && `Due ${prettyDate(due)}`,
+        `Created ${prettyDate(M.localDate(new Date(t.createdDateTime)))}`, t.recurrence && 'Repeats',
+      ].filter(Boolean).join(' · '))));
+    }));
+    count();
+  };
+  const problem = e => {
+    if (!dlg.el.isConnected) return;
+    if (e instanceof od.SignInNeeded) setStatus('signin', e.message);
+    note.textContent = e.message;
+  };
+  const load = async () => {
+    const mine = list = lists.find(l => l.id === which.value);
+    tasks = [];
+    box.replaceChildren();
+    note.textContent = 'Loading tasks…';
+    prefs.todoList = mine.id;
+    savePrefs();
+    try {
+      const got = await todo.openTasks(mine);
+      if (mine !== list) return; // another list was chosen meanwhile
+      tasks = got;
+      draw();
+    } catch (e) { if (mine === list) problem(e); }
+  };
+  which.addEventListener('change', load);
+
+  const dlg = dialog({
+    title: 'Add from Microsoft To Do', submit: 'Add to board', wide: true, isDirty: () => chosen.size > 0,
+    body: [h('div', { class: 'grid' }, field('List', which), field('Put them in', place)), h('div', { class: 'row' }, find, all, none), box, note],
+    onsubmit: () => {
+      if (busy) return false;
+      if (!chosen.size) { toast('Choose at least one task.'); return false; }
+      busy = true;
+      (async () => {
+        const picked = [...chosen.values()], cards = [];
+        for (let i = 0; i < picked.length; i += 4) {
+          note.textContent = `Reading ${plural(picked.length, 'task')}…`;
+          cards.push(...await Promise.all(picked.slice(i, i + 4).map(async p => todo.cardFrom(p.task, p.list, await todo.steps(p.list, p.task)))));
+        }
+        if (!dlg.el.isConnected) return; // cancelled meanwhile
+        const col = recs[place.value];
+        dlg.close();
+        commitUndoable(todo.addChanges(recs, col, cards), `Added ${plural(cards.length, 'task')} to ${recs[col.v.board].v.name}`);
+        view.mode = 'board';
+        openBoard(col.v.board);
+      })().catch(problem).finally(() => { busy = false; });
+      return false;
+    },
+  });
+  try {
+    lists = await todo.lists();
+    which.append(...lists.map(l => h('option', { value: l.id }, l.name)));
+    if (lists.some(l => l.id === prefs.todoList)) which.value = prefs.todoList;
+    which.disabled = false;
+    if (lists.length) await load(); else note.textContent = 'Microsoft To Do has no lists.';
+  } catch (e) { problem(e); }
+}
+
 // ---- Settings and sync ----
 
 function settingsDialog() {
@@ -505,7 +605,7 @@ function settingsDialog() {
   const draw = () => {
     const acct = od.account();
     body.replaceChildren(
-      h('h3', null, 'OneDrive'),
+      h('h3', null, 'OneDrive and To Do'),
       ...(acct ? [
         h('p', null, `Connected as ${acct.name}. ${syncText()}.`),
         status.error && h('p', { class: 'problem' }, status.error),
@@ -519,11 +619,17 @@ function settingsDialog() {
             draw();
           } }, 'Disconnect')),
       ] : [
-        h('p', { class: 'muted' }, 'Keeps your boards the same on every device.'),
+        h('p', { class: 'muted' }, 'Keeps your boards the same on every device, and lets you add tasks from Microsoft To Do.'),
         setupView({ signIn: startSignIn, onDone: draw }),
       ].filter(Boolean)),
       h('h3', null, 'Data'),
+      ...(platform === 'windows' ? [
+        h('p', { class: 'muted' }, file.state.error ? 'Your boards are safe in the app, but the copy in your Documents folder could not be saved.' : 'Your boards are also saved in this file:'),
+        file.state.error && h('p', { class: 'problem' }, file.state.error),
+        h('p', null, h('code', null, file.state.path)),
+      ].filter(Boolean) : []),
       h('div', { class: 'row' },
+        platform === 'windows' && h('button', { type: 'button', onclick: () => call('openData').catch(e => toast(e.message)) }, 'Open folder'),
         h('button', { type: 'button', onclick: () => { dlg.close(); pickImport(); } }, 'Import Kanban Tasker'),
         h('button', { type: 'button', onclick: saveBackup }, 'Save backup'),
         h('button', { type: 'button', onclick: restoreBackup }, 'Restore backup')),
@@ -603,6 +709,8 @@ function syncNow(loud = false) {
     setStatus('busy');
     try {
       await od.sync(store);
+      const gone = await todo.push(store);
+      if (gone.length) toast(`Could not find in Microsoft To Do: ${gone.join(', ')}. It may have been deleted or moved to another list.`, null, 12);
       setStatus('ok');
     } catch (e) {
       if (e instanceof od.SignInNeeded) setStatus('signin', e.message);
@@ -679,6 +787,8 @@ try {
 } catch (e) {
   toast(`Could not open this device's storage: ${e.message}`, null, 15);
 }
+const saveFile = platform === 'windows' ? file.keepFile(store, { onProblem: text => toast(text, null, 15) }) : null;
+await saveFile?.();
 render();
 if (signedIn) toast('OneDrive connected');
 navigator.storage?.persist?.();
@@ -709,7 +819,7 @@ if (isNative) {
 if (platform === 'windows') {
   // Driven by the Windows app, because page timers slow down while hidden.
   let ticks = 0;
-  onHost('tick', () => { checkReminders(); if (++ticks % 3 === 0) syncNow(); });
+  onHost('tick', () => { checkReminders(); saveFile(); if (++ticks % 3 === 0) syncNow(); });
 } else {
   setInterval(checkReminders, 20000);
   setInterval(() => { if (!document.hidden) syncNow(); }, 60000);

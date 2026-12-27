@@ -96,7 +96,7 @@ begin
   end;
 #ifndef Test
   if (Step = usPostUninstall) and DirExists(ExpandConstant('{localappdata}\{#App}')) and not UninstallSilent then
-    if MsgBox('Also delete the boards stored on this PC?' + #13#10#13#10 + 'Choose No to keep them for a later reinstall. Boards in OneDrive are not affected.',
+    if MsgBox('Also delete the boards stored on this PC?' + #13#10#13#10 + 'Choose No to keep them for a later reinstall. The copies in Documents\{#App} and in OneDrive are not affected.',
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       DelTree(ExpandConstant('{localappdata}\{#App}'), True, True, True);
 #endif
