@@ -128,8 +128,8 @@ regional format, so check the date order shown in the import window.
 
 ### Known limits
 
-- Not yet tried with a real OneDrive or To Do account, or on a physical iPhone. Both
-  are tested against stand-ins for Microsoft's services.
+- The Windows app has been connected to a real OneDrive account. To Do has only been
+  tested against a stand-in, and nothing has been tried on a physical iPhone yet.
 - The native iPhone app is untested. The Home Screen app was checked at phone size in Edge.
 - Boards can't be shared between people.
 - Deleted cards are hidden, not erased, so deletions can sync. Their text stays in
