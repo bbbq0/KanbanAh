@@ -110,7 +110,7 @@ class OneDriveAuth
     {
         form["client_id"] = clientId;
         form["scope"] = Scope;
-        using (var res = await http.PostAsync(Authority + "/token", new FormUrlEncodedContent(form)))
+        using (var res = await Post(form))
         {
             string text = await res.Content.ReadAsStringAsync();
             Dictionary<string, object> body;
@@ -132,6 +132,16 @@ class OneDriveAuth
             expires = DateTime.UtcNow.AddSeconds(Convert.ToInt32(body["expires_in"]) - 120);
             Save(new Saved { ClientId = clientId, Refresh = get("refresh_token") ?? form["refresh_token"] });
             return AccountName(get("id_token"));
+        }
+    }
+
+    static async Task<HttpResponseMessage> Post(Dictionary<string, string> form)
+    {
+        try { return await http.PostAsync(Authority + "/token", new FormUrlEncodedContent(form)); }
+        catch (HttpRequestException e)
+        {
+            // The outer message only says that sending failed; the innermost one says why.
+            throw new Exception("Could not reach Microsoft's sign-in server. " + e.GetBaseException().Message, e);
         }
     }
 
