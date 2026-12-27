@@ -324,6 +324,25 @@ try:
     page = Page()
     check("a reinstalled app gets its boards back from Documents", page.js("return document.querySelector('h1').textContent") == "Renamed on phone")
     shutil.rmtree(NEW, ignore_errors=True)
+
+    # The fake server has no encryption, so also reach Microsoft's real one. It must answer, and refuse this made-up code.
+    subprocess.run([EXE, "--quit"], env=ENV, timeout=20)
+    app.wait(5)
+    gone()
+    ENV.update(KANBAN_TEST_AUTHORITY="https://login.microsoftonline.com/consumers/oauth2/v2.0")
+    app = start("--hidden")
+    page = Page()
+    page.js("window.answer = ''; (await import('./js/host.js')).call('signIn', { clientId: '11111111-2222-3333-4444-555555555555' }).catch(e => { window.answer = e.message; })")
+    url_file = os.path.join(FRESH, "browser-url.txt")
+    for _ in range(40):
+        if os.path.exists(url_file): break
+        time.sleep(.1)
+    q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(open(url_file).read()).query))
+    urllib.request.urlopen(f"{q['redirect_uri']}/?code=made-up&state={q['state']}").read()
+    for _ in range(40):
+        if page.js("return window.answer"): break
+        time.sleep(.5)
+    check("reaches Microsoft's real sign-in server", page.js("return window.answer").startswith("AADSTS"), page.js("return window.answer")[:120])
     log = os.path.join(DATA, "log.txt")
     print("log:", open(log).read()[:600] if os.path.exists(log) else "empty")
 finally:
