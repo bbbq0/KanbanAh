@@ -30,7 +30,10 @@ enum Smoke {
     static func run(_ page: WebViewController) {
         Task {
             func js(_ code: String) async -> String {
-                do { return "\(try await page.webView.callAsyncJavaScript(code, arguments: [:], in: nil, contentWorld: .page) ?? "nil")" }
+                do {
+                    let value = try await page.webView.callAsyncJavaScript(code, arguments: [:], in: nil, contentWorld: .page)
+                    return value.map { "\($0)" } ?? "nil"
+                }
                 catch { return "error: \((error as NSError).userInfo["WKJavaScriptExceptionMessage"] ?? error)" }
             }
             func check(_ name: String, _ got: String, _ want: String) { lines.append(got == want ? "ok    \(name)" : "FAIL  \(name): got \(got), wanted \(want)") }
@@ -57,6 +60,7 @@ enum Smoke {
                     s.commit([c('t1', 0, 1, 'Book the ferry', 'high', ['travel']), c('t2', 0, 2, 'Renew passports', 'medium', ['paperwork']), c('t3', 0, 3, 'Ask Sam about the cabin', 'low', [])]);
                     await new Promise(r => setTimeout(r, 800)); return M.boards(s.recs).length + ' ' + document.querySelector('h1').textContent
                     """), "1 Holiday")
+                check("opens no other site", await js("location.href = 'https://example.com/'; await new Promise(r => setTimeout(r, 1500)); return location.host"), "kanbanah")
                 check("fits the screen", await js("return document.documentElement.scrollWidth <= innerWidth"), "1")
             } else {
                 check("board kept after a restart", await js("return document.querySelector('h1').textContent"), "Holiday")

@@ -11,7 +11,11 @@ permissions:
 
 jobs:
   iphone:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +26,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: KanbanAh-iPhone
+          name: KanbanAh-iPhone-${{ matrix.os }}
           path: |
             build/KanbanAh-iPhone-unsigned.ipa
             build/ios/*.png

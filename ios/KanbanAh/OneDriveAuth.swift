@@ -4,6 +4,7 @@
 import AuthenticationServices
 import CryptoKit
 import Security
+import UIKit
 
 struct SignInNeeded: LocalizedError {
     var errorDescription: String? { "Please sign in to OneDrive again." }
@@ -18,7 +19,7 @@ final class OneDriveAuth: NSObject {
     private static let redirect = "kanbanah://auth"
 
     var window: () -> UIWindow? = { nil }
-    private var saved: Saved? = load()
+    private var saved: Saved? = OneDriveAuth.load()
     private var access: String?
     private var expires = Date.distantPast
     private var renewing: Task<String, Error>?
