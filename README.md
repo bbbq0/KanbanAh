@@ -98,8 +98,9 @@ a column.
   for repeating tasks.
 - Completing or reopening the task in To Do does the same to the card, within about a
   minute while KanbanAh runs. Other edits are not synced in either direction.
-- Tasks on a board get the category **Added** in To Do, and the picker hides them unless
-  you choose **Added** or **All open tasks**. Deleting the card removes the category.
+- Tasks on a board get the line **Added to KanbanAh** at the end of their notes in To Do,
+  and the picker hides them unless you choose **Added** or **All open tasks**. Deleting
+  the card removes the line. The rest of the notes is kept as it was.
 - Reminders stay in To Do, so you are not reminded twice. The card shows their time.
 - Files stay in To Do. Moving a task to another list there breaks its link to the card.
 

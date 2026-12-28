@@ -725,8 +725,8 @@ async function todoDialog() {
     const q = find.value.trim().toLowerCase();
     return tasks.filter(t => (withLinked || !linked.has(t.id)) && (!q || t.title?.toLowerCase().includes(q)) && (!filter.value || isAdded(t) === (filter.value === 'added')));
   };
-  // A task moved to another list loses its link to the card, but keeps its mark.
-  const isAdded = t => linked.has(t.id) || !!t.categories?.includes(todo.MARK);
+  // A task moved to another list loses its link to the card, but keeps its note.
+  const isAdded = t => linked.has(t.id) || todo.isMarked(t);
   const count = () => {
     const added = tasks.filter(isAdded).length;
     note.textContent = !tasks.length ? 'No open tasks in this list.' : [`${plural(chosen.size, 'task')} selected`,
@@ -739,7 +739,7 @@ async function todoDialog() {
         type: 'checkbox', checked: chosen.has(t.id) || !!at, disabled: !!at,
         onchange: e => { if (e.target.checked) chosen.set(t.id, { task: t, list }); else chosen.delete(t.id); count(); },
       }), h('span', null, t.title || 'Untitled', isAdded(t) && h('span', { class: 'tag' }, 'Added'), h('small', null, [
-        at ? `Already on ${at}` : isAdded(t) && 'Marked as added in To Do', t.importance === 'high' && 'Important', due && `Due ${prettyDate(due)}`,
+        at ? `Already on ${at}` : isAdded(t) && 'Noted as added in To Do', t.importance === 'high' && 'Important', due && `Due ${prettyDate(due)}`,
         `Created ${prettyDate(M.localDate(new Date(t.createdDateTime)))}`, t.recurrence && 'Repeats',
       ].filter(Boolean).join(' · '))));
     }));
@@ -932,7 +932,8 @@ function syncNow(loud = false) {
       }
       const gone = await todo.push(store);
       if (gone.length) toast(`Could not find in Microsoft To Do: ${gone.join(', ')}. It may have been deleted or moved to another list.`, null, 12);
-      await todo.mark(store);
+      const refused = await todo.mark(store);
+      if (refused.length) toast(`Could not add a note in Microsoft To Do for: ${refused.join(', ')}. The cards are fine.`, null, 12);
       setStatus('ok');
     } catch (e) {
       if (e instanceof od.SignInNeeded) setStatus('signin', e.message);

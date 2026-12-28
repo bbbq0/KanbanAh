@@ -247,9 +247,9 @@ try:
     page.js("const d = document.querySelector('dialog'), f = d.querySelector('[aria-label=Show]'); f.value = 'new'; f.dispatchEvent(new Event('change')); d.querySelector('.icon-btn').click()")
     check("added tasks are hidden, and can't be added twice", again == [False, True, True, True, False], again)
     for _ in range(20):
-        if page.js("return cloud.todo.tasks[0].categories.length"): break
+        if page.js("return cloud.todo.tasks[0].body.content"): break
         time.sleep(.5)
-    check("the task is marked Added in To Do", page.js("return cloud.todo.tasks[0].categories") == ["Added"])
+    check("the task's notes in To Do say it was added", page.js("return cloud.todo.tasks[0].body.content") == "Added to KanbanAh")
     page.js("const M = await import('./js/model.js'), s = await import('./js/store.js'), c = Object.values(s.recs).find(r => r.v.todo), col = M.columnsOf(s.recs, c.v.board).at(-1); s.commit(M.moveCardChanges(s.recs, c.id, col.id))")
     for _ in range(20):
         if page.js("return cloud.todo.sent.length"): break
@@ -352,7 +352,7 @@ try:
     check("an unknown first request is refused, so newer clients fall back", mcp.ask("server/discover")["code"] == -32601)
     hello = mcp.ask("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "claude-code", "version": "1"})
     mcp.p.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-    check("connector introduces itself", hello["protocolVersion"] == "2025-06-18" and hello["serverInfo"]["version"] == "1.3.0" and "list_boards" in hello["instructions"], hello["serverInfo"])
+    check("connector introduces itself", hello["protocolVersion"] == "2025-06-18" and hello["serverInfo"]["version"] == "1.3.1" and "list_boards" in hello["instructions"], hello["serverInfo"])
     check("connector survives nonsense", mcp.raw("{nonsense")["error"]["code"] == -32700 and mcp.ask("ping") == {})
     tools = mcp.ask("tools/list")["tools"]
     check("connector lists its tools", len(tools) == 6 and all(t["inputSchema"]["type"] == "object" for t in tools), [t["name"] for t in tools])
