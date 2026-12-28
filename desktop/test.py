@@ -269,6 +269,29 @@ try:
     check("boards are saved in the Documents folder", os.path.exists(BOARDS) and "Buy milk" in open(BOARDS, encoding="utf-8").read())
     page.js("const s = await import('./js/store.js'), c = Object.values(s.recs).find(r => r.v.todo); s.commit([{ id: c.id, kind: 'card', set: { deleted: true } }])")
 
+    # Real clicks and typing, as a person adds cards.
+    def click(sel):
+        x, y = page.js(f"const r = document.querySelector('{sel}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]")
+        for kind in ("mousePressed", "mouseReleased"): page.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+        time.sleep(.3)
+    TITLES = "return [...document.querySelectorAll('.column .card h3')].map(x => x.textContent)"
+    click(".column .add-card")
+    page.call("Input.insertText", text="Typed one")
+    click(".quick button[type=submit]")
+    page.call("Input.insertText", text="Typed two")
+    for kind in ("keyDown", "keyUp"): page.call("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13, text="\r" if kind == "keyDown" else "")
+    time.sleep(.3)
+    typed = page.js(TITLES)
+    check("Add card adds cards, by button and by Enter", typed == ["Typed one", "Typed two"], typed)
+    page.call("Input.insertText", text="Typed three")
+    click(".quick .row button:nth-child(2)")
+    page.js("press('Add card'); await new Promise(r => setTimeout(r, 200))")
+    typed = page.js(TITLES)
+    check("More details adds the card too", typed == ["Typed one", "Typed two", "Typed three"], typed)
+    page.js("setTimeout(() => { throw new Error('test fault'); }); await new Promise(r => setTimeout(r, 200))")
+    check("a fault shows a message", "test fault" in page.js("return document.body.innerText"))
+    page.js("const s = await import('./js/store.js'); s.commit(Object.values(s.recs).filter(r => /^Typed/.test(r.v.title)).map(r => ({ id: r.id, kind: 'card', set: { deleted: true } }))); document.querySelectorAll('.toast button').forEach(b => b.click())")
+
     # Real right-clicks, sent through the display component.
     def right(sel):
         x, y = page.js(f"const r = document.querySelector('{sel}').getBoundingClientRect(); return [r.x + Math.min(40, r.width / 2), r.y + Math.min(12, r.height / 2)]")
@@ -352,7 +375,7 @@ try:
     check("an unknown first request is refused, so newer clients fall back", mcp.ask("server/discover")["code"] == -32601)
     hello = mcp.ask("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "claude-code", "version": "1"})
     mcp.p.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-    check("connector introduces itself", hello["protocolVersion"] == "2025-06-18" and hello["serverInfo"]["version"] == "1.3.1" and "list_boards" in hello["instructions"], hello["serverInfo"])
+    check("connector introduces itself", hello["protocolVersion"] == "2025-06-18" and hello["serverInfo"]["version"] == "1.3.2" and "list_boards" in hello["instructions"], hello["serverInfo"])
     check("connector survives nonsense", mcp.raw("{nonsense")["error"]["code"] == -32700 and mcp.ask("ping") == {})
     tools = mcp.ask("tools/list")["tools"]
     check("connector lists its tools", len(tools) == 6 and all(t["inputSchema"]["type"] == "object" for t in tools), [t["name"] for t in tools])

@@ -199,8 +199,8 @@ function quickAdd(col, cards) {
     const title = view.draft.trim();
     if (!title) return stop();
     view.draft = '';
-    commit([{ id: M.newId(), kind: 'card', set: blankCard(col, cards, title) }]);
-    root.querySelector('[data-focus=quick]')?.scrollIntoView({ block: 'nearest' });
+    commit([{ id: M.newId(), kind: 'card', set: M.blankCard(col, cards, title) }]);
+    root.querySelector('[data-focus=quick]')?.focus(); // ready for the next card, also after clicking Add
     const list = root.querySelector(`[data-scroll="${col.id}"]`);
     if (list) list.scrollTop = list.scrollHeight;
   };
@@ -1019,6 +1019,9 @@ function checkReminders() {
 }
 
 // ---- Start ----
+
+// Without this a fault in the app looks like a button that does nothing.
+addEventListener('error', e => { if (e.error) toast(`Something went wrong: ${e.message}`, null, 12); });
 
 applyTheme();
 store.onChange(render);
