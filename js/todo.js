@@ -4,7 +4,7 @@
 // (what To Do was last told). They sync like any other field, so whichever
 // device sees the difference first reports it.
 import { graph, fail } from './onedrive.js';
-import { newId, localDate, isFinished, groupCards, boards } from './model.js';
+import { newId, localDate, isFinished, groupCards, boards, archivedBoards } from './model.js';
 
 const HOST = 'https://graph.microsoft.com/';
 const LISTS = `${HOST}v1.0/me/todo/lists`;
@@ -75,7 +75,7 @@ export function addChanges(recs, col, cards) {
 
 /** Task id -> name of the board that already has it. */
 export function linkedTasks(recs) {
-  const names = new Map(boards(recs).map(b => [b.id, b.v.name]));
+  const names = new Map([...boards(recs).map(b => [b.id, b.v.name]), ...archivedBoards(recs).map(b => [b.id, `${b.v.name} (archived)`])]);
   return new Map(Object.values(recs).filter(r => r.kind === 'card' && r.v.todo && !r.v.deleted && names.has(r.v.board))
     .map(r => [r.v.todo.id, names.get(r.v.board)]));
 }

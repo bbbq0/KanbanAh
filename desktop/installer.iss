@@ -80,11 +80,23 @@ begin
     Exec(ExpandConstant('{app}\{#Exe}'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+{ An assistant may have the connector open. Windows lets a running program be moved, but not replaced. }
+procedure MoveConnector;
+var
+  Path: String;
+begin
+  Path := ExpandConstant('{app}\KanbanAhConnector.exe');
+  if FileExists(Path) and not DeleteFile(Path) then
+    RenameFile(Path, GetTempDir + 'KanbanAhConnector-' + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '.old');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   QuitApp;
   if CheckForMutexes('{#App}') then
-    Result := '{#App} is still running. Right-click its icon by the clock, choose Quit, then try again.';
+    Result := '{#App} is still running. Right-click its icon by the clock, choose Quit, then try again.'
+  else
+    MoveConnector;
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
@@ -92,6 +104,7 @@ begin
   if Step = usUninstall then
   begin
     QuitApp;
+    MoveConnector;
     RegDeleteValue(HKCU, RunKey, '{#App}');
   end;
 #ifndef Test

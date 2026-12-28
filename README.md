@@ -16,10 +16,14 @@ boards from Kanban Tasker.
 ## Features
 
 - Several boards with notes; add, rename, reorder, collapse and delete columns. No limit on boards, columns or cards
+- Order, archive and restore boards in **Manage boards**, the list button above the boards.
+  Archived boards keep their cards, but leave the list and the calendar and send no reminders
 - Cards with description, priority, tags, start/due/finish dates, due time and reminder
 - Drag with the mouse, or press and hold on a touch screen. Alt+arrow keys also move the focused card
+- Right-click menus for cards, columns and boards: move, finish, duplicate, archive and more
 - Search, priority filter, calendar of due dates, light and dark themes, undo for deletions
 - Pick tasks from Microsoft To Do; finishing the card completes the task there too
+- Claude and Codex can read, add, edit and move cards on boards you choose (Windows)
 - Import of Kanban Tasker databases, plus backup and restore
 - Sync through your personal OneDrive, merged field by field
 
@@ -95,6 +99,43 @@ a column.
 - Reminders stay in To Do, so you are not reminded twice. The card shows their time.
 - Files stay in To Do. Moving a task to another list there breaks its link to the card.
 
+## Connect Claude and GPT
+
+On Windows, assistants can keep a board up to date while they work on a project
+with you. Open **Settings > Choose boards and connect**, switch it on, tick the
+boards they may use, and connect your app. The easiest way is to copy the sentence shown
+there into a Claude Code or Codex chat, which then sets itself up. By hand:
+
+| App | How |
+|---|---|
+| Claude Code | `claude mcp add --scope user kanbanah -- "<path>\KanbanAhConnector.exe"` |
+| Codex, and the ChatGPT desktop app, which shares Codex's setup | `codex mcp add kanbanah -- "<path>\KanbanAhConnector.exe"` |
+| Claude desktop app | Add the program to `claude_desktop_config.json` |
+
+- It is off until you switch it on, separately on each PC. The ticks on boards sync.
+- Assistants can list boards, read them, and add, edit and move cards. They can't delete
+  cards, change boards or see boards you haven't ticked. Archived boards are never shown.
+- Changes appear at once with an **Undo** button, and sync like your own.
+- KanbanAh must be running; its window can be hidden.
+- The connector talks to KanbanAh through a Windows named pipe that only your account
+  can open. No network port is opened.
+- What an assistant reads goes to its provider, like the rest of your chat.
+- The ChatGPT website can't connect, because it can't reach programs on your PC.
+
+### Use it from scripts
+
+The same program answers single requests and prints JSON. Run it with `--help` for the
+list of tools; [js/tools.json](js/tools.json) describes their inputs.
+
+```powershell
+$kanban = "$env:LOCALAPPDATA\Programs\KanbanAh\KanbanAhConnector.exe"
+& $kanban list_boards
+'{"board": "Website", "title": "Check the backup"}' | & $kanban add_card -
+```
+
+The exit code is 0 if it worked, 1 if KanbanAh refused or could not be reached, and 2 for
+bad usage.
+
 ## Import from Kanban Tasker
 
 Choose **Import Kanban Tasker** and pick `ktdatabase.db`. Import on one device
@@ -128,8 +169,8 @@ regional format, so check the date order shown in the import window.
 
 ### Known limits
 
-- The Windows app has been connected to a real OneDrive account. To Do has only been
-  tested against a stand-in, and nothing has been tried on a physical iPhone yet.
+- The Windows app has been used with a real OneDrive and To Do account. Nothing has
+  been tried on a physical iPhone yet.
 - The native iPhone app is untested. The Home Screen app was checked at phone size in Edge.
 - Boards can't be shared between people.
 - Deleted cards are hidden, not erased, so deletions can sync. Their text stays in
@@ -156,7 +197,7 @@ and the [Inno Setup](https://jrsoftware.org/isinfo.php) compiler into `build\pac
 | Command | What it checks |
 |---|---|
 | `python tests\run.py` | Database import, merging, sync, To Do and the boards file, in headless Edge |
-| `python desktop\test.py <folder>` | The Windows program: tray, hidden sync, sign-in, restarts |
+| `python desktop\test.py <folder>` | The Windows program: tray, hidden sync, sign-in, assistants, restarts |
 | `desktop\test-installer.ps1 <folder>` | Install, update while running, uninstall |
 | `sh ios/test.sh` | The iPhone app in the simulator |
 
@@ -170,9 +211,11 @@ and the [Inno Setup](https://jrsoftware.org/isinfo.php) compiler into `build\pac
 | [js/model.js](js/model.js), [js/store.js](js/store.js) | Records, merging, ordering, on-device storage |
 | [js/onedrive.js](js/onedrive.js), [js/setup.js](js/setup.js) | Sign-in, sync and the guided setup |
 | [js/todo.js](js/todo.js) | Microsoft To Do |
+| [js/api.js](js/api.js), [js/tools.json](js/tools.json), [js/connect.js](js/connect.js) | What assistants can do, its description, and the settings for it |
+| [desktop/Connector.cs](desktop/Connector.cs), [desktop/ApiServer.cs](desktop/ApiServer.cs) | The connector (an MCP server) and the app's side of it |
 | [js/file.js](js/file.js) | The boards file in Documents (Windows) |
 | [js/sqlite.js](js/sqlite.js), [js/importer.js](js/importer.js) | Reading Kanban Tasker databases |
-| [js/app.js](js/app.js), [js/ui.js](js/ui.js), [js/drag.js](js/drag.js) | Screens, dialogs, dragging |
+| [js/app.js](js/app.js), [js/ui.js](js/ui.js), [js/menu.js](js/menu.js), [js/drag.js](js/drag.js) | Screens, dialogs, menus, dragging |
 | [js/host.js](js/host.js) | Link between the screens and the native apps |
 | [sw.js](sw.js) | Offline support for the Home Screen app |
 | [desktop/](desktop/) | Windows app, installer, build script and tests |

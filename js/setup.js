@@ -10,8 +10,8 @@ const VALID_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const link = (url, text, cls) => h('a', { href: url, target: '_blank', rel: 'noopener', class: cls }, text);
 const button = (text, onclick, cls) => h('button', { type: 'button', class: cls, onclick }, text);
 
-/** A value to paste on Microsoft's page, with a Copy button. */
-function copyRow(label, value) {
+/** A value to paste elsewhere, with a Copy button. */
+export function copyRow(label, value) {
   const code = h('code', null, value);
   const btn = button('Copy', async () => {
     try {

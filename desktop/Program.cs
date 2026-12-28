@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -17,7 +18,7 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("KanbanAh")]
 [assembly: System.Reflection.AssemblyProduct("KanbanAh")]
 [assembly: System.Reflection.AssemblyCompany("bbbq0")]
-[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
 // Without this, .NET falls back to TLS 1.0, which Microsoft's sign-in refuses.
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
@@ -98,13 +99,15 @@ static class Program
                 {
                     try
                     {
+                        // Held until the component has written everything. Deleting it fails while in use.
+                        File.Delete(Path.Combine(from, "EBWebView", "lockfile"));
                         if (Directory.Exists(part)) Directory.Delete(part, true);
                         CopyFolder(from, part);
                         Directory.Move(part, to);
                         MoveAutoStart();
                         return true;
                     }
-                    catch (IOException e) { if (i == 19) Log(e); Thread.Sleep(500); }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { if (i == 19) Log(e); Thread.Sleep(500); }
                 }
             }
             string text = running ? "Kanban Sync is now KanbanAh.\n\nTo bring your boards over, quit Kanban Sync first: right-click its icon by the clock and choose Quit. Then choose Retry."
@@ -197,6 +200,8 @@ class MainForm : Form
     readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
     readonly OneDriveAuth auth = new OneDriveAuth(Path.Combine(Program.Data, "signin.bin"));
     readonly string windowFile = Path.Combine(Program.Data, "window.txt");
+    readonly ApiServer api;
+    readonly Dictionary<string, TaskCompletionSource<string>> asked = new Dictionary<string, TaskCompletionSource<string>>();
     CoreWebView2Controller view;
     bool mayShow, quitting;
     string noticeCard;
@@ -234,6 +239,7 @@ class MainForm : Form
         NetworkChange.NetworkAvailabilityChanged += OnNetwork;
 
         CreateHandle();
+        api = new ApiServer(AskPage);
         Start();
     }
 
@@ -280,6 +286,7 @@ class MainForm : Form
     {
         tray.Visible = false;
         clock.Stop();
+        api.Stop();
         SystemEvents.PowerModeChanged -= OnPower;
         NetworkChange.NetworkAvailabilityChanged -= OnNetwork;
         if (view != null) view.Close();
@@ -425,6 +432,7 @@ class MainForm : Form
                 Uri u;
                 if (Uri.TryCreate(e.Uri, UriKind.Absolute, out u) && u.Scheme == "https" && u.Host == "entra.microsoft.com") OneDriveAuth.Open(e.Uri);
             };
+            web.ContextMenuRequested += OnContextMenu;
             web.WebMessageReceived += OnMessage;
             web.ScriptDialogOpening += OnDialog;
             web.ProcessFailed += (s, e) =>
@@ -442,6 +450,31 @@ class MainForm : Form
             MessageBox.Show("KanbanAh could not start its display component (Microsoft Edge WebView2).\n\n" + e.Message, "KanbanAh");
             Quit();
         }
+    }
+
+    // The page shows its own menus. What is left is text boxes, which keep only the editing commands.
+    static readonly HashSet<string> TextCommands = new HashSet<string> {
+        "undo", "redo", "cut", "copy", "paste", "pasteAndMatchStyle", "selectAll", "spellcheckSuggestion", "addToDictionary", "emoji" };
+
+    void OnContextMenu(object s, CoreWebView2ContextMenuRequestedEventArgs e)
+    {
+        var items = e.MenuItems;
+#if TEST
+        File.WriteAllText(Path.Combine(Program.Data, "menu-before.txt"), string.Join(",", items.Select(i => i.Name)));
+#endif
+        bool line = true; // drops lines that would be first, last or doubled
+        for (int i = items.Count - 1; i >= 0; i--)
+        {
+            bool isLine = items[i].Kind == CoreWebView2ContextMenuItemKind.Separator;
+            if (isLine ? line : !TextCommands.Contains(items[i].Name)) items.RemoveAt(i);
+            else line = isLine;
+        }
+        if (items.Count > 0 && items[0].Kind == CoreWebView2ContextMenuItemKind.Separator) items.RemoveAt(0);
+        if (items.Count == 0) e.Handled = true;
+#if TEST
+        File.WriteAllText(Path.Combine(Program.Data, "menu-after.txt"), string.Join(",", items.Select(i => i.Name)));
+        e.Handled = true; // an open menu would hold up the test
+#endif
     }
 
     void OnDialog(object s, CoreWebView2ScriptDialogOpeningEventArgs e)
@@ -467,6 +500,23 @@ class MainForm : Form
     {
         if (view == null || view.CoreWebView2 == null) return;
         view.CoreWebView2.PostWebMessageAsJson(json.Serialize(message));
+    }
+
+    /// <summary>Passes an assistant's request to the page, which decides what it may do. Called from other threads.</summary>
+    async Task<string> AskPage(Dictionary<string, object> request)
+    {
+        var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string id = Guid.NewGuid().ToString("N");
+        request["id"] = id;
+        Post(() => { asked[id] = done; Raise("api", request); });
+        if (await Task.WhenAny(done.Task, Task.Delay(20000)) == done.Task) return done.Task.Result;
+        Post(() => asked.Remove(id));
+        throw new TimeoutException("KanbanAh did not answer in time. It may still be starting. Check the board before trying again.");
+    }
+
+    object AssistantState()
+    {
+        return new Dictionary<string, object> { { "on", api.On }, { "connector", Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "KanbanAhConnector.exe") } };
     }
 
     async void OnMessage(object s, CoreWebView2WebMessageReceivedEventArgs e)
@@ -510,6 +560,12 @@ class MainForm : Form
                 Process.Start("explorer.exe", "\"" + Program.Documents + "\"");
                 return null;
             case "getAutoStart": return AutoStart;
+            case "getAssistants": return AssistantState();
+            case "setAssistants": api.On = (bool)a["on"]; return AssistantState();
+            case "apiReply":
+                TaskCompletionSource<string> waiting;
+                if (asked.TryGetValue(str("id") ?? "", out waiting)) { asked.Remove(str("id")); waiting.TrySetResult(str("reply")); }
+                return null;
             case "setAutoStart": SetAutoStart((bool)a["on"]); return AutoStart;
         }
         throw new InvalidOperationException("Unknown request: " + method);

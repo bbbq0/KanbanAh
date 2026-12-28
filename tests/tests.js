@@ -4,6 +4,7 @@ import { SqliteFile, parseColumns } from '../js/sqlite.js';
 import { readKanbanTasker, importChanges, parseDateTime, parseReminder, detectDateOrder } from '../js/importer.js';
 import { sync } from '../js/onedrive.js';
 import * as todo from '../js/todo.js';
+import * as assist from '../js/api.js';
 import { keepFile, state as fileState } from '../js/file.js';
 
 const lines = [];
@@ -102,6 +103,88 @@ await test('parses dates in regional formats', () => {
   eq(['None', '', null, 'At Time of Due Date', '5 Minutes Before', '2 Hours Before', '1 Day Before'].map(parseReminder), [null, null, null, 0, 5, 120, 1440]);
 });
 
+// ---- Boards ----
+
+await test('boards move by position and stay in order', () => {
+  const recs = {}, ids = ['A', 'B', 'C', 'D'].map(n => { const ch = M.newBoardChanges(recs, n); M.applyChanges(recs, ch); return ch[0].id; });
+  const names = () => M.boards(recs).map(b => b.v.name).join('');
+  const move = (i, to) => { M.applyChanges(recs, M.moveBoardChanges(recs, ids[i], to)); return names(); };
+  eq([move(3, 0), move(0, 2), move(1, 9), move(1, -1)], ['DABC', 'DBAC', 'DACB', 'BDAC']);
+  for (let i = 0; i < 120; i++) move(i % 2 ? 0 : 2, 1);
+  eq([M.boards(recs)[1].v.name, new Set(M.boards(recs).map(b => b.v.pos)).size], ['A', 4]);
+});
+await test('an archived board is hidden with its cards kept, and comes back last', () => {
+  const { recs, board, add } = make();
+  add('x');
+  M.applyChanges(recs, M.newBoardChanges(recs, 'Other'));
+  const undo = M.applyChanges(recs, M.archiveChanges(recs, board, true));
+  eq([M.boards(recs).map(b => b.v.name), M.archivedBoards(recs).map(b => b.v.name), M.cardsOfBoard(recs, board).length], [['Other'], ['B'], 1]);
+  M.applyChanges(recs, M.archiveChanges(recs, board, false));
+  eq(M.boards(recs).map(b => b.v.name), ['Other', 'B']);
+  M.applyChanges(recs, M.archiveChanges(recs, board, true));
+  M.applyChanges(recs, undo);
+  eq(M.archivedBoards(recs).length, 0, 'undo');
+});
+
+// ---- Assistants ----
+
+const assistant = () => {
+  const t = make(), commit = ch => M.applyChanges(t.recs, ch);
+  commit(M.newBoardChanges(t.recs, 'Private'));
+  const secret = M.boards(t.recs)[1];
+  commit([{ id: 'hidden', kind: 'card', set: { board: secret.id, column: M.columnsOf(t.recs, secret.id)[0].id, pos: 1, title: 'Secret' } }]);
+  commit(assist.shareChanges(t.board, true));
+  const ask = (tool, args) => assist.run(t.recs, tool, args, commit);
+  const no = (tool, args) => { try { ask(tool, args); } catch (e) { if (e instanceof assist.ApiError) return e.message; throw e; } throw new Error(`${tool} was allowed: ${JSON.stringify(args)}`); };
+  return { ...t, secret, commit, ask, no };
+};
+await test('every described tool exists, and the other way round', async () => {
+  const doc = await (await fetch('../js/tools.json')).json();
+  eq(doc.tools.map(t => t.name), assist.toolNames);
+});
+await test('assistants add, edit and move cards on a shared board', () => {
+  const t = assistant();
+  eq(t.ask('list_boards').boards.map(b => [b.name, b.columns.length, b.columns[4].finished_column]), [['B', 5, true]]);
+  const { card } = t.ask('add_card', { board: 'b', title: ' Fix\n it ', column: 'to do', priority: 'high', tags: ['x', 'x', 'y'], due: '2030-02-28', due_time: '09:30' });
+  eq([card.title, card.column, card.tags, card.due_time, card.created], ['Fix it', 'To Do', ['x', 'y'], '09:30', M.localDate()]);
+  t.ask('add_card', { board: t.board, title: 'Second', column: 'To Do' });
+  const top = t.ask('add_card', { board: t.board, title: 'Third' }).card;
+  eq(top.column, 'Backlog');
+  t.ask('move_card', { card: top.id, column: 'To Do', position: 'top' });
+  const cards = () => t.ask('get_board', { board: 'B' }).columns[1].cards.map(c => c.title);
+  eq(cards(), ['Third', 'Fix it', 'Second']);
+  t.ask('move_card', { card: top.id, column: 'To Do' });
+  eq(cards(), ['Fix it', 'Second', 'Third']);
+  const e = t.ask('update_card', { card: card.id, description: 'z'.repeat(400), due: null }).card;
+  eq([e.title, e.priority, e.description.length, e.due, e.due_time], ['Fix it', 'high', 400, undefined, undefined]);
+  eq(t.ask('get_board', { board: 'B' }).columns[1].cards[0].description.endsWith('(shortened)'), true);
+  eq(t.ask('move_card', { card: card.id, column: 'Completed' }).card.finished, M.localDate());
+  const b = t.ask('get_board', { board: 'B' });
+  eq([b.columns[4].cards.length, b.finished_cards_not_shown, t.ask('get_board', { board: 'B', include_finished: true }).columns[4].cards.length], [0, 1, 1]);
+});
+await test('assistants cannot see or change anything else', () => {
+  const t = assistant();
+  const before = M.serialize(t.recs);
+  const missing = t.no('get_card', { card: 'nope' });
+  for (const id of ['hidden', t.board, '__proto__', 'constructor', 7, null, undefined]) eq(t.no('get_card', { card: id }), missing);
+  for (const b of ['Private', t.secret.id]) eq(t.no('get_board', { board: b }).includes('Private') && !t.no('get_board', { board: b }).includes(`"${b}" here`), false);
+  t.no('add_card', { board: t.secret.id, title: 'x' });
+  t.no('move_card', { card: 'hidden', column: 'Backlog' });
+  t.no('update_card', { card: 'hidden', title: 'x' });
+  t.no('delete_card', { card: 'hidden' });
+  t.no('constructor', {});
+  const secretColumn = M.columnsOf(t.recs, t.secret.id)[0].id;
+  t.no('add_card', { board: 'B', title: 'x', column: secretColumn });
+  for (const bad of [{ title: ' ' }, { title: 5 }, { title: 'x', priority: 'urgent' }, { title: 'x', due: '2030-02-30' }, { title: 'x', due_time: '09:00' }, { title: 'x', due: '2030-01-01', due_time: '25:00' }, { title: 'x', tags: 'a' }]) t.no('add_card', { board: 'B', ...bad });
+  eq(M.serialize(t.recs), before);
+  const { card } = t.ask('add_card', { board: 'B', title: 'x', assistants: true, todo: { id: 'T' }, deleted: true, pos: -5 });
+  eq([t.recs[card.id].v.todo, t.recs[card.id].v.deleted, t.recs[card.id].v.pos, t.recs[card.id].v.assistants], [undefined, undefined, 1, undefined], 'extra fields are dropped');
+  t.commit(M.archiveChanges(t.recs, t.board, true));
+  eq([t.ask('list_boards').boards, t.no('get_card', { card: card.id })], [[], missing], 'archived');
+  t.commit([...M.archiveChanges(t.recs, t.board, false), ...assist.shareChanges(t.board, false)]);
+  t.no('get_board', { board: 'B' });
+});
+
 // ---- Merge ----
 
 await test('edits to different fields on two devices both survive', () => {
@@ -162,6 +245,25 @@ await test('finish date follows moves in and out of a finished column', () => {
   eq(recs.x.v.finish, '2024-05-01');
   M.applyChanges(recs, M.moveCardChanges(recs, 'x', cols[0].id));
   eq(recs.x.v.finish, null);
+});
+await test('finish, reopen and duplicate from the menu', () => {
+  const { recs, board, cols, add } = make();
+  ['a', 'b'].forEach((id, i) => add(id, cols[1], i + 1));
+  M.applyChanges(recs, [{ id: 'a', kind: 'card', set: { created: '2020-01-01', todo: { id: 'T' }, todoDone: false } }]);
+  M.applyChanges(recs, M.duplicateChanges(recs, 'a'));
+  const copy = recs[order(recs, board, cols[1].id)[1]];
+  eq([order(recs, board, cols[1].id).indexOf('b'), copy.v.title, copy.v.todo, copy.v.created], [2, 'a', undefined, M.localDate()]);
+  M.applyChanges(recs, M.finishChanges(recs, 'a', '2024-05-01'));
+  eq([recs.a.v.column, recs.a.v.finish], [cols[4].id, '2024-05-01']);
+  M.applyChanges(recs, M.reopenChanges(recs, 'a'));
+  eq([recs.a.v.column, recs.a.v.finish], [cols[0].id, null]);
+  M.applyChanges(recs, [{ id: cols[4].id, kind: 'column', set: { done: false } }]);
+  M.applyChanges(recs, M.finishChanges(recs, 'a', '2024-05-02'));
+  eq([recs.a.v.column, recs.a.v.finish], [cols[0].id, '2024-05-02'], 'no finished column');
+  M.applyChanges(recs, M.reopenChanges(recs, 'a'));
+  eq(recs.a.v.finish, null);
+  M.applyChanges(recs, cols.map(c => ({ id: c.id, kind: 'column', set: { done: true } })));
+  eq(M.reopenChanges(recs, 'a'), null);
 });
 await test('refuses damaged data files', () => {
   const { recs } = make();
@@ -306,6 +408,9 @@ await test('a failed To Do update is tried again, a missing task is not', async 
 await test('deleting an open card leaves its To Do task alone; repeating tasks are never reopened', async () => {
   const t = linkedStore(), a = t.add(), b = t.add({ id: 'T2', recurrence: {} });
   eq([...todo.linkedTasks(t.recs)], [['T1=', 'B'], ['T2', 'B']]);
+  t.store.commit(M.archiveChanges(t.recs, t.board, true));
+  eq(todo.linkedTasks(t.recs).get('T2'), 'B (archived)', 'not offered again');
+  t.store.commit(M.archiveChanges(t.recs, t.board, false));
   t.store.commit([{ id: a, kind: 'card', set: { deleted: true } }]);
   eq([...todo.linkedTasks(t.recs).keys()], ['T2'], 'can be picked again');
   t.move(b, 4);
