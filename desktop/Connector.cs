@@ -13,7 +13,7 @@ using System.Web.Script.Serialization;
 [assembly: System.Reflection.AssemblyTitle("KanbanAh connector")]
 [assembly: System.Reflection.AssemblyProduct("KanbanAh")]
 [assembly: System.Reflection.AssemblyCompany("bbbq0")]
-[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
 
 static class Connector
 {

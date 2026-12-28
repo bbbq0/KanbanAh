@@ -24,7 +24,13 @@ const currentBoard = () => {
   const all = M.boards(recs);
   return all.find(b => b.id === prefs.board) ?? all[0] ?? null;
 };
-const openBoard = id => { prefs.board = id; savePrefs(); view.drawer = false; view.adding = null; render(); };
+const openBoard = id => {
+  prefs.board = id;
+  savePrefs();
+  Object.assign(view, { drawer: false, adding: null, mode: view.mode === 'today' ? 'board' : view.mode });
+  render();
+};
+const openToday = () => { Object.assign(view, { drawer: false, adding: null, mode: 'today' }); render(); };
 
 const PRIORITIES = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
 const REMINDERS = [['', 'None'], ['0', 'At due time'], ['5', '5 minutes before'], ['10', '10 minutes before'], ['15', '15 minutes before'],
@@ -68,7 +74,7 @@ function render() {
   root.replaceChildren(
     sidebar(board),
     h('div', { class: 'scrim', hidden: !view.drawer, onclick: () => { view.drawer = false; render(); } }),
-    h('main', null, topbar(board), !board ? welcome() : view.mode === 'calendar' ? calendar(board) : boardView(board)));
+    h('main', null, topbar(board), !board ? welcome() : view.mode === 'today' ? todayView() : view.mode === 'calendar' ? calendar(board) : boardView(board)));
   root.classList.toggle('drawer-open', view.drawer);
 
   for (const el of root.querySelectorAll('[data-scroll]')) {
@@ -90,12 +96,21 @@ function render() {
   }
 }
 
+// The count beside Today also changes as time passes, so it is compared now and then.
+let shownDue = '';
+const dueNow = () => { const { late, today } = M.agenda(recs); return { late: late.length, today: today.length }; };
+const dueKey = d => `${M.localDate()}/${d.late}/${d.today}`;
+
 function sidebar(board) {
-  const counts = M.cardCounts(recs);
+  const counts = M.cardCounts(recs), due = dueNow(), onToday = view.mode === 'today';
+  shownDue = dueKey(due);
   return h('nav', { class: 'sidebar', 'aria-label': 'Boards', 'data-scroll': 'nav' },
     h('div', { class: 'side-head' }, h('strong', null, 'Boards'), h('span', { class: 'grow' }), iconButton('list', 'Manage boards', manageDialog), iconButton('plus', 'New board', () => boardDialog())),
+    board && h('button', { type: 'button', class: 'today-link', 'data-focus': 'today', 'aria-current': onToday ? 'page' : null, onclick: openToday },
+      icon('today'), h('span', { class: 'name' }, 'Today'),
+      due.late + due.today > 0 && h('span', { class: `count${due.late ? ' late' : ''}`, title: `${due.late} overdue, ${due.today} due today` }, due.late + due.today)),
     h('ul', null, M.boards(recs).map(b => h('li', null,
-      h('button', { type: 'button', class: 'board-link', 'data-id': b.id, 'data-focus': b.id, 'aria-current': b.id === board?.id ? 'page' : null, title: b.v.notes || null, onclick: () => openBoard(b.id) },
+      h('button', { type: 'button', class: 'board-link', 'data-id': b.id, 'data-focus': b.id, 'aria-current': b.id === board?.id && !onToday ? 'page' : null, title: b.v.notes || null, onclick: () => openBoard(b.id) },
         h('span', { class: 'name' }, b.v.name), h('span', { class: 'count' }, counts.get(b.id) ?? 0))))),
     h('span', { class: 'grow' }),
     h('button', { type: 'button', class: 'side-action', onclick: todoDialog }, icon('check'), 'Add from To Do'),
@@ -104,10 +119,11 @@ function sidebar(board) {
 }
 
 function topbar(board) {
+  const today = board && view.mode === 'today';
   return h('header', { class: 'topbar' },
     iconButton('menu', 'Boards', () => { view.drawer = !view.drawer; render(); }, { class: 'icon-btn only-narrow' }),
-    h('div', { class: 'title' }, h('h1', { title: board?.v.notes || null }, board?.v.name ?? 'KanbanAh'),
-      board && iconButton('edit', 'Edit board', () => boardDialog(board))),
+    h('div', { class: 'title' }, h('h1', { title: (!today && board?.v.notes) || null }, today ? 'Today' : board?.v.name ?? 'KanbanAh'),
+      board && !today && iconButton('edit', 'Edit board', () => boardDialog(board))),
     board && h('div', { class: 'filters' },
       h('label', { class: 'search' }, icon('search'), h('input', {
         type: 'search', placeholder: 'Search cards', 'aria-label': 'Search cards', 'data-focus': 'search', value: view.query,
@@ -116,7 +132,8 @@ function topbar(board) {
       select([['', 'All priorities'], ...PRIORITIES], view.priority, {
         'aria-label': 'Filter by priority', 'data-focus': 'priority', onchange: e => { view.priority = e.target.value; render(); },
       })),
-    board && iconButton(view.mode === 'board' ? 'calendar' : 'board', view.mode === 'board' ? 'Show calendar' : 'Show board',
+    board && !today && iconButton('archive', 'Archived cards', () => archiveDialog(board)),
+    board && !today && iconButton(view.mode === 'board' ? 'calendar' : 'board', view.mode === 'board' ? 'Show calendar' : 'Show board',
       () => { view.mode = view.mode === 'board' ? 'calendar' : 'board'; render(); }),
     syncButton());
 }
@@ -206,7 +223,7 @@ function cardView(card) {
     onkeydown: e => {
       if (e.target !== e.currentTarget) return;
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cardDialog(card); }
-      if (e.altKey && e.key.startsWith('Arrow')) { e.preventDefault(); nudge(card, e.key); }
+      if (e.altKey && e.key.startsWith('Arrow') && view.mode === 'board') { e.preventDefault(); nudge(card, e.key); }
     },
   },
   h('h3', null, v.title),
@@ -216,6 +233,7 @@ function cardView(card) {
     h('span', { class: `priority ${v.priority}` }, PRIORITIES.find(p => p[0] === v.priority)?.[1] ?? 'Low'),
     v.due && !v.finish && h('span', { class: late ? 'late' : null }, `${late ? 'Overdue' : 'Due'} ${prettyDate(v.due)}${v.dueTime ? `, ${prettyTime(v.dueTime)}` : ''}`),
     v.finish && h('span', null, `Finished ${prettyDate(v.finish)}`),
+    view.mode === 'today' && h('span', null, recs[v.board].v.name),
     v.todo && h('span', { title: `From ${v.todo.listName} in Microsoft To Do` }, 'To Do')));
 }
 
@@ -228,6 +246,23 @@ function nudge(card, key) {
   const to = cols[ci + (key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : 0)];
   if (to && to !== cols[ci]) commit(M.moveCardChanges(recs, card.id, to.id, groups.get(to.id)[i]?.id));
   root.querySelector(`[data-focus="${card.id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+const finishCard = card => commitUndoable(M.finishChanges(recs, card.id), `Finished ${card.v.title}`);
+
+function todayView() {
+  const { late, today, soon } = M.agenda(recs), all = [...late, ...today, ...soon];
+  const part = (name, cards, none) => {
+    const shown = cards.filter(matches);
+    return (shown.length > 0 || none) && h('section', { 'aria-label': name },
+      h('h2', null, name, h('span', { class: 'count' }, shown.length)),
+      shown.length ? shown.map(c => h('div', { class: 'today-row' }, cardView(c), iconButton('check', `Mark ${c.v.title} finished`, () => finishCard(c)))) : h('p', { class: 'muted' }, none));
+  };
+  const hidden = all.length - all.filter(matches).length;
+  return h('div', { class: 'today-list', 'data-scroll': 'today' },
+    part('Overdue', late), part('Today', today, 'Nothing else is due today.'), part('Next 7 days', soon, 'Nothing is due in the next 7 days.'),
+    hidden > 0 && h('p', { class: 'hidden-note' }, `${plural(hidden, 'card')} hidden by filter`),
+    h('p', { class: 'muted' }, 'Unfinished cards with a due date, from all your boards.'));
 }
 
 function calendar(board) {
@@ -273,9 +308,36 @@ function archiveBoard(board) {
   return true;
 }
 function deleteBoard(board) {
-  if (!confirm(`Delete "${board.v.name}" and its ${plural(M.cardsOfBoard(recs, board.id).length, 'card')}?`)) return false;
+  const kept = M.archivedCards(recs, board.id).length;
+  if (!confirm(`Delete "${board.v.name}" and its ${plural(M.cardsOfBoard(recs, board.id).length, 'card')}${kept ? `, plus ${kept} archived` : ''}?`)) return false;
   commitUndoable([{ id: board.id, kind: 'board', set: { deleted: true } }], `Deleted ${board.v.name}`);
   return true;
+}
+
+const archiveCards = cards => commitUndoable(M.archiveCardChanges(cards), `Archived ${cards.length === 1 ? cards[0].v.title : plural(cards.length, 'card')}`);
+
+function archiveDialog(board) {
+  const MOST = 200;
+  const find = h('input', { type: 'search', placeholder: 'Search archived cards', 'aria-label': 'Search archived cards', oninput: () => draw() });
+  const now = h('div', { class: 'row' }), box = h('div', { class: 'manage' });
+  dialog({ title: `Archived cards in ${board.v.name}`, body: [now, find, box], wide: true });
+  const draw = () => {
+    const finished = M.cardsOfBoard(recs, board.id).filter(c => M.isFinished(recs, c)), all = M.archivedCards(recs, board.id);
+    const q = find.value.trim().toLowerCase();
+    const list = all.filter(c => !q || [c.v.title, c.v.desc, ...(c.v.tags ?? [])].some(s => String(s ?? '').toLowerCase().includes(q)));
+    now.replaceChildren(finished.length ? h('button', { type: 'button', class: 'primary', onclick: () => { archiveCards(finished); draw(); } }, `Archive ${plural(finished.length, 'finished card')}`)
+      : h('p', { class: 'muted' }, 'There are no finished cards on the board to archive.'));
+    find.hidden = !all.length;
+    box.replaceChildren(...[
+      list.length > 0 && h('ul', null, list.slice(0, MOST).map(c => h('li', { 'data-id': c.id },
+        h('span', { class: 'name' }, c.v.title, h('small', null, c.v.finish ? `Finished ${prettyDate(c.v.finish)}` : 'No finish date')),
+        h('button', { type: 'button', 'aria-label': `Restore ${c.v.title}`, onclick: () => { commitUndoable(M.restoreCardChanges(recs, c.id), `Restored ${c.v.title}`); draw(); } }, 'Restore'),
+        h('button', { type: 'button', class: 'danger', 'aria-label': `Delete ${c.v.title}`, onclick: () => { commitUndoable([{ id: c.id, kind: 'card', set: { deleted: true } }], 'Card deleted'); draw(); } }, 'Delete')))),
+      list.length > MOST && h('p', { class: 'muted' }, `Showing the newest ${MOST} of ${list.length}. Search to find older ones.`),
+      !list.length && h('p', { class: 'muted' }, all.length ? 'No archived card matches.' : 'Archived cards leave the board but are kept here. You can restore them at any time.'),
+    ].filter(Boolean));
+  };
+  draw();
 }
 
 function manageDialog() {
@@ -392,6 +454,7 @@ const columnSelect = value => {
 };
 
 function cardDialog(card, col, draftTitle = '') {
+  let dlg = null;
   const v = card?.v ?? M.blankCard(col, M.groupCards(recs, col.v.board).groups.get(col.id), draftTitle);
   const input = (type, value) => h('input', { type, value: value ?? '' });
   const title = h('textarea', { rows: 2, value: v.title, maxlength: 1000, class: 'title-input' });
@@ -430,7 +493,7 @@ function cardDialog(card, col, draftTitle = '') {
   });
   const before = JSON.stringify(collect());
 
-  dialog({
+  dlg = dialog({
     title: card ? 'Edit card' : 'New card', submit: card ? 'Save' : 'Add card', wide: true,
     isDirty: () => JSON.stringify(collect()) !== before || place.value !== home || !!tagInput.value,
     body: [
@@ -443,10 +506,15 @@ function cardDialog(card, col, draftTitle = '') {
         v.start && !v.finish && v.start <= M.localDate() && `${plural(Math.round((new Date(M.localDate()) - new Date(v.start)) / 864e5), 'day')} in progress`,
       ].filter(Boolean).join(' · ')),
       v.todo && h('p', { class: 'muted' }, [
-        `From ${v.todo.listName} in Microsoft To Do, which is updated when this card is finished`,
+        `From ${v.todo.listName} in Microsoft To Do. Finishing either one finishes the other`,
         v.todo.reminder && `To Do reminds you ${new Date(v.todo.reminder).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`,
         v.todo.repeats && 'Repeats in To Do', v.todo.files && 'Has files in To Do',
       ].filter(Boolean).join(' · ')),
+      card && !v.archived && M.isFinished(recs, card) && h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => {
+        if (JSON.stringify(collect()) !== before && !confirm('Discard your changes?')) return;
+        dlg.close();
+        archiveCards([card]);
+      } }, icon('archive'), 'Archive card')),
     ],
     onsubmit: () => {
       addTags();
@@ -487,6 +555,7 @@ function cardMenu(card) {
   const others = M.boards(recs).filter(b => b.id !== card.v.board);
   return [
     { label: 'Open', run: () => cardDialog(card) },
+    ...(view.mode === 'today' ? [{ label: 'Show its board', run: () => openBoard(card.v.board) }] : []),
     { label: 'Move to', items: () => [...columns(card.v.board), others.length && null, others.length && {
       label: 'Another board', items: () => others.map(b => ({ label: b.v.name, items: () => columns(b.id) })),
     }].filter(x => x !== 0) },
@@ -494,15 +563,17 @@ function cardMenu(card) {
       label, checked: card.v.priority === value, run: () => commit([{ id: card.id, kind: 'card', set: { priority: value } }]),
     })) },
     done ? { label: 'Reopen', disabled: !reopen, run: () => commitUndoable(reopen, `Reopened ${card.v.title}`) }
-      : { label: 'Mark finished', run: () => commitUndoable(M.finishChanges(recs, card.id), `Finished ${card.v.title}`) },
+      : { label: 'Mark finished', run: () => finishCard(card) },
     { label: 'Duplicate', run: () => commitUndoable(M.duplicateChanges(recs, card.id), 'Card duplicated') },
+    ...(done ? [{ label: 'Archive', run: () => archiveCards([card]) }] : []),
     null,
     { label: 'Delete', danger: true, run: () => commitUndoable([{ id: card.id, kind: 'card', set: { deleted: true } }], 'Card deleted') },
   ];
 }
 
-const columnMenu = col => [
+const columnMenu = (col, cards = M.groupCards(recs, col.v.board).groups.get(col.id) ?? []) => [
   { label: 'Add card', run: () => startAdding(col) },
+  ...(col.v.done ? [{ label: 'Archive all cards', disabled: !cards.length, run: () => archiveCards(cards) }] : []),
   { label: 'Edit column', run: () => columnDialog(recs[col.v.board], col) },
   { label: prefs.folded[col.id] ? 'Expand' : 'Collapse', run: () => toggleFold(col) },
   null,
@@ -528,13 +599,14 @@ const listMenu = () => [
 ];
 
 function spaceMenu(board) {
-  if (!board) return listMenu();
+  if (!board || view.mode === 'today') return listMenu();
   return [
     { label: 'Add card', run: () => startAdding(M.columnsOf(recs, board.id)[0]) },
     { label: 'Add column', run: () => columnDialog(board) },
     { label: 'Add from To Do', run: todoDialog },
     null,
     { label: view.mode === 'board' ? 'Show calendar' : 'Show board', run: () => { view.mode = view.mode === 'board' ? 'calendar' : 'board'; render(); } },
+    { label: 'Archived cards', run: () => archiveDialog(board) },
     { label: 'Manage boards', run: manageDialog },
   ];
 }
@@ -619,7 +691,12 @@ const restoreBackup = () => pickFiles(false, async ([file]) => {
   try {
     const old = Object.values(M.parseDoc(await file.text()));
     if (!confirm(`Restore ${file.name}? Cards in the backup go back to how they were then. Cards added since are kept.`)) return;
-    commitUndoable(old.map(r => ({ id: r.id, kind: r.kind, set: { ...r.v, deleted: r.v.deleted ?? false } })), 'Backup restored');
+    commitUndoable(old.map(r => {
+      const set = { ...r.v, deleted: r.v.deleted ?? false };
+      if (r.kind !== 'column') set.archived = r.v.archived ?? false; // not archived yet when the backup was made
+      if (recs[r.id]) { delete set.todoDone; delete set.todoMark; } // what To Do knows now, not then
+      return { id: r.id, kind: r.kind, set };
+    }), 'Backup restored');
   } catch (e) {
     toast(`Could not restore: ${e.message}`, null, 10);
   }
@@ -638,23 +715,31 @@ async function todoDialog() {
   const which = h('select', { 'aria-label': 'To Do list', disabled: true });
   const find = h('input', { type: 'search', placeholder: 'Search tasks', 'aria-label': 'Search tasks', oninput: () => draw() });
   const box = h('div', { class: 'import-list todo-list' }), note = h('p', { class: 'muted', role: 'status' }, 'Loading your lists…');
+  const FILTERS = [['new', 'Not added yet'], ['added', 'Added'], ['', 'All open tasks']];
+  const filter = select(FILTERS, prefs.todoFilter ?? 'new', { 'aria-label': 'Show', onchange: () => { prefs.todoFilter = filter.value; savePrefs(); draw(); } });
   const all = h('button', { type: 'button', onclick: () => { shown().forEach(t => chosen.set(t.id, { task: t, list })); draw(); } }, 'Select all');
   const none = h('button', { type: 'button', onclick: () => { chosen.clear(); draw(); } }, 'Clear');
   let lists = [], list = null, tasks = [], busy = false;
 
   const shown = (withLinked = false) => {
     const q = find.value.trim().toLowerCase();
-    return tasks.filter(t => (withLinked || !linked.has(t.id)) && (!q || t.title?.toLowerCase().includes(q)));
+    return tasks.filter(t => (withLinked || !linked.has(t.id)) && (!q || t.title?.toLowerCase().includes(q)) && (!filter.value || isAdded(t) === (filter.value === 'added')));
   };
-  const count = () => { note.textContent = !tasks.length ? 'No open tasks in this list.' : `${plural(chosen.size, 'task')} selected`; };
+  // A task moved to another list loses its link to the card, but keeps its mark.
+  const isAdded = t => linked.has(t.id) || !!t.categories?.includes(todo.MARK);
+  const count = () => {
+    const added = tasks.filter(isAdded).length;
+    note.textContent = !tasks.length ? 'No open tasks in this list.' : [`${plural(chosen.size, 'task')} selected`,
+      filter.value === 'new' && added > 0 && `${added} already added ${added === 1 ? 'is' : 'are'} hidden`].filter(Boolean).join(' · ');
+  };
   const draw = () => {
     box.replaceChildren(...shown(true).map(t => {
       const at = linked.get(t.id), due = todo.toDay(t.dueDateTime);
       return h('label', { class: 'check' }, h('input', {
         type: 'checkbox', checked: chosen.has(t.id) || !!at, disabled: !!at,
         onchange: e => { if (e.target.checked) chosen.set(t.id, { task: t, list }); else chosen.delete(t.id); count(); },
-      }), h('span', null, t.title || 'Untitled', h('small', null, [
-        at && `Already on ${at}`, t.importance === 'high' && 'Important', due && `Due ${prettyDate(due)}`,
+      }), h('span', null, t.title || 'Untitled', isAdded(t) && h('span', { class: 'tag' }, 'Added'), h('small', null, [
+        at ? `Already on ${at}` : isAdded(t) && 'Marked as added in To Do', t.importance === 'high' && 'Important', due && `Due ${prettyDate(due)}`,
         `Created ${prettyDate(M.localDate(new Date(t.createdDateTime)))}`, t.recurrence && 'Repeats',
       ].filter(Boolean).join(' · '))));
     }));
@@ -683,7 +768,7 @@ async function todoDialog() {
 
   const dlg = dialog({
     title: 'Add from Microsoft To Do', submit: 'Add to board', wide: true, isDirty: () => chosen.size > 0,
-    body: [h('div', { class: 'grid' }, field('List', which), field('Put them in', place)), h('div', { class: 'row' }, find, all, none), box, note],
+    body: [h('div', { class: 'grid' }, field('List', which), field('Put them in', place)), h('div', { class: 'row' }, find, filter, all, none), box, note],
     onsubmit: () => {
       if (busy) return false;
       if (!chosen.size) { toast('Choose at least one task.'); return false; }
@@ -734,7 +819,7 @@ function settingsDialog() {
         status.error && h('p', { class: 'problem' }, status.error),
         h('div', { class: 'row' },
           status.state === 'signin' ? h('button', { type: 'button', class: 'primary', onclick: () => connect().then(draw) }, 'Sign in again')
-            : h('button', { type: 'button', class: 'primary', onclick: async () => { await syncNow(); draw(); } }, 'Sync now'),
+            : h('button', { type: 'button', class: 'primary', onclick: async () => { await syncNow(true); draw(); } }, 'Sync now'),
           h('button', { type: 'button', onclick: () => {
             if (!confirm('Disconnect OneDrive on this device? Your boards stay here and in OneDrive.')) return;
             od.signOut();
@@ -825,7 +910,7 @@ async function connect(silent = false) {
   }
 }
 
-let syncTimer, running = null;
+let syncTimer, running = null, pulledAt = 0;
 const syncSoon = (ms = 2500) => { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, ms); };
 
 function syncNow(loud = false) {
@@ -836,8 +921,18 @@ function syncNow(loud = false) {
     setStatus('busy');
     try {
       await od.sync(store);
+      if (loud === true || Date.now() - pulledAt > 45000) { // not again after every small edit
+        const found = await todo.pull(store);
+        pulledAt = Date.now();
+        if (found.length) {
+          await od.sync(store); // another device may have moved these cards already
+          const moved = todo.applyPulled(store, found);
+          if (moved.length) toast(moved.length === 1 ? `${moved[0][1] ? 'Finished' : 'Reopened'} in To Do: ${moved[0][0]}` : `${plural(moved.length, 'card')} updated from To Do`);
+        }
+      }
       const gone = await todo.push(store);
       if (gone.length) toast(`Could not find in Microsoft To Do: ${gone.join(', ')}. It may have been deleted or moved to another list.`, null, 12);
+      await todo.mark(store);
       setStatus('ok');
     } catch (e) {
       if (e instanceof od.SignInNeeded) setStatus('signin', e.message);
@@ -919,6 +1014,7 @@ function checkReminders() {
     }
   }
   if (changed) localStorage.setItem('ks.fired', JSON.stringify(fired));
+  if (M.boards(recs).length && dueKey(dueNow()) !== shownDue) render(); // a card became late, or a new day began
 }
 
 // ---- Start ----

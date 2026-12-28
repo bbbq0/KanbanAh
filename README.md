@@ -21,8 +21,10 @@ boards from Kanban Tasker.
 - Cards with description, priority, tags, start/due/finish dates, due time and reminder
 - Drag with the mouse, or press and hold on a touch screen. Alt+arrow keys also move the focused card
 - Right-click menus for cards, columns and boards: move, finish, duplicate, archive and more
+- **Today**: everything overdue, due today or due in the next 7 days, across all boards
+- Archive finished cards, one by one or all at once, and restore them from **Archived cards**
 - Search, priority filter, calendar of due dates, light and dark themes, undo for deletions
-- Pick tasks from Microsoft To Do; finishing the card completes the task there too
+- Pick tasks from Microsoft To Do; finishing the card completes the task, and the other way round
 - Claude and Codex can read, add, edit and move cards on boards you choose (Windows)
 - Import of Kanban Tasker databases, plus backup and restore
 - Sync through your personal OneDrive, merged field by field
@@ -94,8 +96,10 @@ a column.
 - When the card is finished, by moving it to a finished column or giving it a finish
   date, the task is completed in To Do. Reopening the card reopens the task, except
   for repeating tasks.
-- Only that direction is synced: completing or editing the task in To Do does not
-  change the card, and deleting an unfinished card does not touch the task.
+- Completing or reopening the task in To Do does the same to the card, within about a
+  minute while KanbanAh runs. Other edits are not synced in either direction.
+- Tasks on a board get the category **Added** in To Do, and the picker hides them unless
+  you choose **Added** or **All open tasks**. Deleting the card removes the category.
 - Reminders stay in To Do, so you are not reminded twice. The card shows their time.
 - Files stay in To Do. Moving a task to another list there breaks its link to the card.
 
@@ -172,6 +176,7 @@ regional format, so check the date order shown in the import window.
 - The Windows app has been used with a real OneDrive and To Do account. Nothing has
   been tried on a physical iPhone yet.
 - The native iPhone app is untested. The Home Screen app was checked at phone size in Edge.
+- Update every device: versions before 1.3 still show archived cards on their board.
 - Boards can't be shared between people.
 - Deleted cards are hidden, not erased, so deletions can sync. Their text stays in
   `kanban-data.json`.

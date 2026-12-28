@@ -33,7 +33,7 @@ function findBoard(recs, key) {
 function findCard(recs, id) {
   const card = isText(id) && Object.hasOwn(recs, id) ? recs[id] : null;
   // The same answer whether a card is missing or on a private board.
-  if (card?.kind !== 'card' || card.v.deleted || !sharedBoards(recs).some(b => b.id === card.v.board)) refuse('There is no such card on a shared board. Use get_board to see the card ids.');
+  if (card?.kind !== 'card' || card.v.deleted || card.v.archived || !sharedBoards(recs).some(b => b.id === card.v.board)) refuse('There is no such card on a shared board. Use get_board to see the card ids.');
   return card;
 }
 
