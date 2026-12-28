@@ -18,7 +18,7 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("KanbanAh")]
 [assembly: System.Reflection.AssemblyProduct("KanbanAh")]
 [assembly: System.Reflection.AssemblyCompany("bbbq0")]
-[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.1.0")]
 // Without this, .NET falls back to TLS 1.0, which Microsoft's sign-in refuses.
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 

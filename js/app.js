@@ -883,19 +883,20 @@ function settingsDialog() {
 const applyTheme = () => { document.documentElement.dataset.theme = prefs.theme ?? ''; };
 
 const status = { state: 'off', at: null, error: '' };
+// Keep these short: the button has a fixed width, so the ones beside it stay put.
 function syncText() {
   switch (status.state) {
     case 'off': return 'Not syncing';
     case 'busy': return 'Syncing…';
-    case 'signin': return 'Sign in again to sync';
-    case 'offline': return 'Offline, will sync later';
+    case 'signin': return 'Sign in again';
+    case 'offline': return 'Offline';
     case 'error': return 'Sync failed';
   }
-  return store.pendingToken() ? 'Changes waiting to sync' : 'Synced';
+  return store.pendingToken() ? 'Waiting to sync' : 'Synced';
 }
 function syncButton() {
   return h('button', {
-    type: 'button', class: `sync ${status.state}`, title: status.error || (status.at ? `Last synced ${status.at.toLocaleTimeString()}` : null),
+    type: 'button', class: `sync ${status.state}`, title: status.error || (status.state === 'offline' ? 'Changes are kept here and sync when you are back online' : status.at ? `Last synced ${status.at.toLocaleTimeString()}` : null),
     onclick: () => {
       if (status.state === 'off') settingsDialog();
       else if (status.state === 'signin') connect();

@@ -228,6 +228,15 @@ try:
     check("sign-in proof (PKCE) matches", proof == q["code_challenge"] and Fake.forms[0]["redirect_uri"] == q["redirect_uri"])
     check("connected and uploaded", page.js(STATUS) == "Synced" and page.js("return cloud.text.includes('Desk')"), page.js("return document.querySelector('dialog')?.innerText.split('\\n')[2]"))
     idle.close()
+    moved = page.js("""const at = () => { const b = document.querySelector('.sync'), r = b.getBoundingClientRect(); return [b.innerText.trim(), Math.round(r.left), Math.round(r.width), Math.round(document.querySelector('.search').getBoundingClientRect().left)]; };
+        const seen = [at()], o = new MutationObserver(() => seen.push(at())); o.observe(document.body, { childList: true, subtree: true });
+        dispatchEvent(new Event('offline')); await new Promise(r => setTimeout(r, 100));
+        document.querySelector('.sync').click();
+        for (let i = 0; i < 50 && at()[0] !== 'Synced'; i++) await new Promise(r => setTimeout(r, 100));
+        o.disconnect(); return seen""")
+    check("the sync status keeps its width, so nothing beside it moves", {"Synced", "Syncing\u2026", "Offline"} <= {m[0] for m in moved} and len({tuple(m[1:]) for m in moved}) == 1 and moved[0][2] == 140 and moved[-1][0] == "Synced", moved)
+    tight = page.js("const b = document.querySelector('.sync'), s = b.querySelector('span'), old = s.textContent; const bad = ['Not syncing', 'Syncing\u2026', 'Sign in again', 'Offline', 'Sync failed', 'Waiting to sync', 'Synced'].filter(t => { s.textContent = t; return b.scrollWidth > b.clientWidth || s.getBoundingClientRect().right > b.getBoundingClientRect().right - 4; }); s.textContent = old; return bad")
+    check("every sync status fits", tight == [], tight)
     if len(sys.argv) > 2:
         page.js("document.querySelector('dialog .icon-btn').click()")
         open(sys.argv[2], "wb").write(base64.b64decode(page.call("Page.captureScreenshot", format="png")["data"]))
@@ -389,7 +398,7 @@ try:
     check("an unknown first request is refused, so newer clients fall back", mcp.ask("server/discover")["code"] == -32601)
     hello = mcp.ask("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "claude-code", "version": "1"})
     mcp.p.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-    check("connector introduces itself", hello["protocolVersion"] == "2025-06-18" and hello["serverInfo"]["version"] == "1.4.0" and "list_boards" in hello["instructions"], hello["serverInfo"])
+    check("connector introduces itself", hello["protocolVersion"] == "2025-06-18" and hello["serverInfo"]["version"] == "1.4.1" and "list_boards" in hello["instructions"], hello["serverInfo"])
     check("connector survives nonsense", mcp.raw("{nonsense")["error"]["code"] == -32700 and mcp.ask("ping") == {})
     tools = mcp.ask("tools/list")["tools"]
     check("connector lists its tools", len(tools) == 6 and all(t["inputSchema"]["type"] == "object" for t in tools), [t["name"] for t in tools])
