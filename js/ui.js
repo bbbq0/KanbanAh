@@ -30,6 +30,7 @@ const PATHS = {
   down: 'M12 5v13M6.5 12.5L12 18l5.5-5.5',
   archive: 'M4 5h16v4H4zM5.5 9v10h13V9M10 13h4',
   list: 'M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01',
+  today: 'M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16M12 8v4.5l3 1.8',
   left: 'M15 5l-7 7 7 7',
   right: 'M9 5l7 7-7 7',
   edit: 'M4 20h4L19 9l-4-4L4 16z',

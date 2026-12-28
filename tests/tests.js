@@ -265,6 +265,34 @@ await test('finish, reopen and duplicate from the menu', () => {
   M.applyChanges(recs, cols.map(c => ({ id: c.id, kind: 'column', set: { done: true } })));
   eq(M.reopenChanges(recs, 'a'), null);
 });
+await test('archived cards leave the board and come back to their place', () => {
+  const { recs, board, cols, add } = make();
+  ['a', 'b'].forEach((id, i) => add(id, cols[4], i + 1));
+  M.applyChanges(recs, [{ id: 'a', kind: 'card', set: { finish: '2024-05-01', due: '2024-05-01' } }]);
+  M.applyChanges(recs, M.archiveCardChanges([recs.a]));
+  eq([order(recs, board, cols[4].id), M.cardCounts(recs).get(board), M.archivedCards(recs, board).map(c => c.id)], [['b'], 1, ['a']]);
+  M.applyChanges(recs, M.restoreCardChanges(recs, 'a'));
+  eq([order(recs, board, cols[4].id), recs.a.v.finish, M.archivedCards(recs, board)], [['b', 'a'], '2024-05-01', []]);
+  M.applyChanges(recs, M.archiveCardChanges([recs.a]));
+  M.applyChanges(recs, [{ id: cols[4].id, kind: 'column', set: { deleted: true } }]);
+  M.applyChanges(recs, M.restoreCardChanges(recs, 'a'));
+  eq([recs.a.v.column, recs.a.v.finish], [cols[0].id, '2024-05-01'], 'its column is gone');
+});
+await test('Today lists what is late, due today and due soon on boards in use', () => {
+  const { recs, board, cols, add } = make(), now = new Date(2024, 4, 30, 12, 0);
+  const due = { late: ['2024-05-29'], hour: ['2024-05-30', '11:00'], today: ['2024-05-30'], later: ['2024-05-30', '18:00'], soon: ['2024-06-06'], far: ['2024-06-07'], done: ['2024-05-29'], filed: ['2024-05-29'], none: [null] };
+  for (const [id, [d, t = null]] of Object.entries(due)) { add(id, cols[id === 'done' ? 4 : 0]); M.applyChanges(recs, [{ id, kind: 'card', set: { due: d, dueTime: t } }]); }
+  M.applyChanges(recs, M.archiveCardChanges([recs.filed]));
+  const ids = () => Object.values(M.agenda(recs, now)).map(l => l.map(c => c.id));
+  eq(ids(), [['late', 'hour'], ['later', 'today'], ['soon']]);
+  M.applyChanges(recs, M.archiveChanges(recs, board, true));
+  eq(ids(), [[], [], []]);
+});
+await test('assistants cannot reach archived cards', () => {
+  const t = assistant(), { card } = t.ask('add_card', { board: t.board, title: 'Old' });
+  M.applyChanges(t.recs, M.archiveCardChanges([t.recs[card.id]]));
+  throws(() => t.ask('get_card', { card: card.id }));
+});
 await test('refuses damaged data files', () => {
   const { recs } = make();
   eq(M.parseDoc(M.serialize(recs)), recs);
@@ -420,6 +448,71 @@ await test('deleting an open card leaves its To Do task alone; repeating tasks a
   t.move(b, 4);
   await todo.push(t.store, t.send(200));
   eq(t.sent.map(s => s[2]), ['completed']);
+});
+
+// A small To Do: tasks by id, answering like Microsoft's service.
+const fakeTodo = tasks => {
+  const f = { tasks, patches: [], filter: true, stale: null };
+  f.send = async (url, o = {}) => {
+    const J = (b, status = 200) => new Response(JSON.stringify(b), { status }), id = decodeURIComponent(url.split('/tasks/')[1] ?? '');
+    if (!id) {
+      if (url.includes('$filter') && !f.filter) return J({}, 400);
+      return J({ value: f.stale ?? Object.values(tasks).filter(t => !f.filter || t.status !== 'completed') });
+    }
+    if (!tasks[id]) return J({}, 404);
+    if (o.method === 'PATCH') { f.patches.push(JSON.parse(o.body)); Object.assign(tasks[id], JSON.parse(o.body)); }
+    return J(tasks[id]);
+  };
+  f.round = async store => { const r = todo.applyPulled(store, await todo.pull(store, f.send)); await todo.push(store, f.send); await todo.mark(store, f.send); return r; };
+  return f;
+};
+await test('completing and reopening a task in To Do does the same to its card', async () => {
+  for (const filter of [true, false]) {
+    const t = linkedStore(), id = t.add(), f = fakeTodo({ 'T1=': { ...TASK } }), done = () => M.isFinished(t.recs, t.recs[id]);
+    f.filter = filter;
+    eq([await f.round(t.store), done()], [[], false]);
+    f.patches.length = 0;
+    Object.assign(f.tasks['T1='], { status: 'completed', completedDateTime: { dateTime: '2024-03-11T00:00:00.0000000', timeZone: 'UTC' } });
+    eq([await f.round(t.store), done(), t.recs[id].v.finish], [[['Buy milk', true]], true, '2024-03-11']);
+    t.store.commit(M.archiveCardChanges([t.recs[id]]));
+    eq(await f.round(t.store), []);
+    f.tasks['T1='].status = 'notStarted';
+    eq([await f.round(t.store), done(), t.recs[id].v.archived], [[['Buy milk', false]], false, false]);
+    eq([await f.round(t.store), f.patches], [[], []], 'nothing is echoed back');
+    t.move(id, 4);
+    await f.round(t.store);
+    eq([f.tasks['T1='].status, done(), await f.round(t.store)], ['completed', true, []], 'finished here');
+  }
+});
+await test('lagging lists, repeating and missing tasks never move a card', async () => {
+  const t = linkedStore(), id = t.add(), again = t.add({ id: 'T2', recurrence: {} }), lost = t.add({ id: 'T3' });
+  const f = fakeTodo({ 'T1=': { ...TASK }, T2: { ...TASK, id: 'T2', recurrence: {} } });
+  t.move(id, 4);
+  t.move(again, 4);
+  await f.round(t.store);
+  f.tasks.T2.status = 'notStarted'; // the next round, under the same id
+  f.stale = [{ ...TASK }, f.tasks.T2]; // the list still shows T1 as open
+  eq([await f.round(t.store), M.isFinished(t.recs, t.recs[id]), M.isFinished(t.recs, t.recs[again]), M.isFinished(t.recs, t.recs[lost])], [[], true, true, false]);
+});
+await test('a card another device already moved is not moved again', async () => {
+  const t = linkedStore(), id = t.add(), f = fakeTodo({ 'T1=': { ...TASK, status: 'completed' } });
+  const found = await todo.pull(t.store, f.send);
+  t.move(id, 4); // arrives with the sync in between
+  const at = t.recs[id].t.pos;
+  eq([todo.applyPulled(t.store, found), t.recs[id].t.pos, t.recs[id].v.todoDone], [[], at, true]);
+});
+await test('tasks on a board are marked Added, and unmarked when the card is deleted', async () => {
+  const t = linkedStore(), id = t.add(), f = fakeTodo({ 'T1=': { ...TASK } }), cats = () => f.tasks['T1='].categories;
+  await f.round(t.store);
+  await f.round(t.store);
+  eq([cats(), f.patches.length], [['Home', 'Added'], 1], 'other categories stay');
+  eq(todo.cardFrom(f.tasks['T1='], LIST).tags, ['Home'], 'the mark is not a tag');
+  t.store.commit([{ id, kind: 'card', set: { deleted: true } }]);
+  await f.round(t.store);
+  eq([cats(), f.tasks['T1='].status], [['Home'], 'notStarted']);
+  const old = t.add({ id: 'gone' });
+  await todo.mark(t.store, f.send);
+  eq(t.recs[old].v.todoMark, true, 'a missing task does not hold up syncing');
 });
 
 // ---- Boards file ----

@@ -144,11 +144,13 @@ STUB = """
     const t = q.headers.Authorization; c.tokens.push(t);
     if (c.refuse === 'next') { c.refuse = null; return J({}, 401); }
     if (String(u).includes('/todo/')) {
-      c.todo = c.todo ?? { sent: [] };
-      if (q.method === 'PATCH') { c.todo.sent.push([String(u).split('/').at(-1), JSON.parse(q.body).status]); return J({}); }
+      c.todo = c.todo ?? { sent: [], tasks: ['Buy milk', 'Call Ann'].map((title, i) => ({ id: 'T' + i, title, status: 'notStarted', importance: 'high', createdDateTime: '2024-03-10T12:00:00Z', body: { contentType: 'text', content: '' }, categories: [] })) };
+      const one = c.todo.tasks.find(t => String(u).endsWith('/' + t.id));
+      if (one && q.method === 'PATCH') { const b = JSON.parse(q.body); if (b.status) c.todo.sent.push([one.id, b.status]); Object.assign(one, b); }
+      if (one) return J(one);
       if (String(u).endsWith('/lists')) return J({ value: [{ id: 'L1', displayName: 'Tasks' }] });
       if (String(u).endsWith('/checklistItems')) return J({ value: [{ displayName: 'Bag', isChecked: false }] });
-      return J({ value: ['Buy milk', 'Call Ann'].map((title, i) => ({ id: 'T' + i, title, status: 'notStarted', importance: 'high', createdDateTime: '2024-03-10T12:00:00Z', body: { contentType: 'text', content: '' }, categories: [] })) });
+      return J({ value: c.todo.tasks.filter(t => t.status !== 'completed') });
     }
     if (q.method === 'PUT') { c.text = q.body; return J({ eTag: 'e' + ++c.v }); }
     c.gets++;
@@ -240,14 +242,30 @@ try:
     check("picks a To Do task onto the board", picked == [2, False, "Buy milk"], picked)
     card = page.js("document.querySelector('.card').click(); await new Promise(r => setTimeout(r, 200)); const d = document.querySelector('dialog'), t = d.innerText, note = d.querySelectorAll('textarea')[1].value; d.querySelector('.icon-btn').click(); return [note, t.includes('Created Mar 10, 2024'), t.includes('Microsoft To Do')]")
     check("the card keeps its steps and creation date", card == ["[ ] Bag", True, True], card)
-    again = page.js("[...document.querySelectorAll('.side-action')][0].click(); await new Promise(r => setTimeout(r, 500)); const d = document.querySelector('dialog'), i = d.querySelector('.todo-list input'), t = d.querySelector('.todo-list').innerText; d.querySelector('.icon-btn').click(); return [i.disabled, t.includes('Already on Desk')]")
-    check("a task already on a board can't be added twice", again == [True, True], again)
+    again = page.js("[...document.querySelectorAll('.side-action')][0].click(); await new Promise(r => setTimeout(r, 500)); const d = document.querySelector('dialog'), f = d.querySelector('[aria-label=Show]'), text = () => d.querySelector('.todo-list').innerText, a = text().includes('Buy milk'), n = d.innerText.includes('1 already added is hidden'); f.value = 'added'; f.dispatchEvent(new Event('change')); const i = d.querySelector('.todo-list input'), t = text(); return [a, n, i.disabled, t.includes('Already on Desk'), t.includes('Call Ann')]")
+    shot("todo-added")
+    page.js("const d = document.querySelector('dialog'), f = d.querySelector('[aria-label=Show]'); f.value = 'new'; f.dispatchEvent(new Event('change')); d.querySelector('.icon-btn').click()")
+    check("added tasks are hidden, and can't be added twice", again == [False, True, True, True, False], again)
+    for _ in range(20):
+        if page.js("return cloud.todo.tasks[0].categories.length"): break
+        time.sleep(.5)
+    check("the task is marked Added in To Do", page.js("return cloud.todo.tasks[0].categories") == ["Added"])
     page.js("const M = await import('./js/model.js'), s = await import('./js/store.js'), c = Object.values(s.recs).find(r => r.v.todo), col = M.columnsOf(s.recs, c.v.board).at(-1); s.commit(M.moveCardChanges(s.recs, c.id, col.id))")
     for _ in range(20):
         if page.js("return cloud.todo.sent.length"): break
         time.sleep(.5)
     time.sleep(1.5)
     check("moving the card to Completed completes the To Do task", page.js("return cloud.todo.sent") == [["T0", "completed"]], page.js("return cloud.todo.sent"))
+    page.js("cloud.todo.tasks[0].status = 'notStarted'")
+    DONE = "const M = await import('./js/model.js'), s = await import('./js/store.js'), c = Object.values(s.recs).find(r => r.v.todo); return M.isFinished(s.recs, c)"
+    def soon(want):
+        for _ in range(8):
+            page.js("document.querySelector('.sync').click()")
+            time.sleep(.8)
+            if page.js(DONE) == want: return True
+    reopened = soon(False)
+    page.js("cloud.todo.tasks[0].status = 'completed'")
+    check("reopening and completing the task in To Do moves the card", reopened and soon(True) and len(page.js("return cloud.todo.sent")) == 1, page.js("return cloud.todo.sent"))
     check("boards are saved in the Documents folder", os.path.exists(BOARDS) and "Buy milk" in open(BOARDS, encoding="utf-8").read())
     page.js("const s = await import('./js/store.js'), c = Object.values(s.recs).find(r => r.v.todo); s.commit([{ id: c.id, kind: 'card', set: { deleted: true } }])")
 
@@ -262,7 +280,7 @@ try:
     page.js("const M = await import('./js/model.js'), s = await import('./js/store.js'), b = M.boards(s.recs)[0], c = M.columnsOf(s.recs, b.id)[0]; s.commit([{ id: 'menucard', kind: 'card', set: { board: b.id, column: c.id, pos: 1, title: 'Menu card', desc: '', priority: 'low', tags: [] } }])")
     menus = [right(".card[data-id=menucard]"), right(".column header h2"), right(".board-link"), right(".topbar"), right(".sidebar > .grow")]
     wanted = ["Open,Move to,Priority,Mark finished,Duplicate,Delete", "Add card,Edit column,Collapse,Add column", "Open,Edit board,Move up,Move down,Archive,Delete",
-              "Add card,Add column,Add from To Do,Show calendar,Manage boards", "New board,Manage boards,Import Kanban Tasker"]
+              "Add card,Add column,Add from To Do,Show calendar,Archived cards,Manage boards", "New board,Manage boards,Import Kanban Tasker"]
     check("right-click shows the app's own menus", menus == wanted and not os.path.exists(before), menus)
     right(".card[data-id=menucard]")
     shot("menu")
@@ -273,7 +291,23 @@ try:
     right(".card[data-id=menucard]"); pick("Mark finished")
     done = page.js(WHERE)
     check("menu changes priority, moves and finishes a card", moved == ["high", "In Progress", False, False] and done == ["high", "Completed", True, False], [moved, done])
-    page.js("document.querySelector('.card[data-id=menucard]').focus(); document.querySelector('.card[data-id=menucard]').dispatchEvent(new PointerEvent('contextmenu', { bubbles: true, cancelable: true, pointerType: '' }))")
+    page.js("document.querySelector('.board').scrollLeft = 9999; await new Promise(r => setTimeout(r, 200))")
+    menus = [right(".card[data-id=menucard]"), right(".column:last-of-type header h2")]
+    check("finished cards can be archived from the menus", menus == ["Open,Move to,Priority,Reopen,Duplicate,Archive,Delete", "Add card,Archive all cards,Edit column,Collapse,Add column"], menus)
+    pick("Archive all cards")
+    page.js("document.querySelector('[aria-label=\"Archived cards\"]').click(); await new Promise(r => setTimeout(r, 200))")
+    shot("archive")
+    kept = page.js("const n = document.querySelectorAll('.board .card').length, t = document.querySelector('dialog').innerText.includes('Menu card'); document.querySelector('dialog [aria-label=\"Restore Menu card\"]').click(); document.querySelector('dialog .icon-btn').click(); return [n, t]")
+    check("the archive keeps the card and gives it back", kept == [0, True] and page.js(WHERE) == ["high", "Completed", True, False] and page.js("return !!document.querySelector('.card[data-id=menucard]')"), [kept, page.js(WHERE)])
+    page.js('''const M = await import('./js/model.js'), s = await import('./js/store.js'), b = M.boards(s.recs)[0], c = M.columnsOf(s.recs, b.id)[0], day = n => M.localDate(new Date(Date.now() + n * 864e5));
+      s.commit([['Late one', -2], ['Due now', 0], ['Due soon', 3], ['Far off', 20]].map(([title, n], i) => ({ id: 'due' + 'abcd'[i], kind: 'card', set: { board: b.id, column: c.id, pos: 10 + i, title, desc: '', priority: 'low', tags: [], due: day(n) } })));
+      document.querySelector('.today-link').click(); await new Promise(r => setTimeout(r, 200))''')
+    shot("today")
+    today = page.js("return [document.querySelector('.today-link .count').textContent, [...document.querySelectorAll('.today-list section')].map(s => s.querySelector('h2').firstChild.textContent + ':' + [...s.querySelectorAll('.card h3')].map(x => x.textContent)).join('|')]")
+    check("Today gathers what is due", today == ["2", "Overdue:Late one|Today:Due now|Next 7 days:Due soon"], today)
+    left = page.js("document.querySelector('[aria-label=\"Mark Late one finished\"]').click(); await new Promise(r => setTimeout(r, 200)); const n = document.querySelectorAll('.today-list .card').length; const s = await import('./js/store.js'); s.commit(['duea', 'dueb', 'duec', 'dued'].map(id => ({ id, kind: 'card', set: { deleted: true } }))); document.querySelector('.board-link').click(); await new Promise(r => setTimeout(r, 200)); return [n, !!document.querySelector('.board')]")
+    check("cards can be finished from Today", left == [2, True], left)
+    page.js("document.querySelector('.card[data-id=menucard]').focus(); await new Promise(r => setTimeout(r, 400)); document.querySelector('.card[data-id=menucard]').dispatchEvent(new PointerEvent('contextmenu', { bubbles: true, cancelable: true, pointerType: '' }))")
     for key in ("ArrowUp", "Enter"): page.call("Input.dispatchKeyEvent", type="keyDown", key=key, code=key, windowsVirtualKeyCode={"ArrowUp": 38, "Enter": 13}[key], text="\r" if key == "Enter" else ""); page.call("Input.dispatchKeyEvent", type="keyUp", key=key, code=key)
     time.sleep(.3)
     check("menus work from the keyboard", page.js(WHERE)[3] and not page.js("return !!document.querySelector('.menu')"), page.js(WHERE))
@@ -318,7 +352,7 @@ try:
     check("an unknown first request is refused, so newer clients fall back", mcp.ask("server/discover")["code"] == -32601)
     hello = mcp.ask("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "claude-code", "version": "1"})
     mcp.p.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-    check("connector introduces itself", hello["protocolVersion"] == "2025-06-18" and hello["serverInfo"]["version"] == "1.2.0" and "list_boards" in hello["instructions"], hello["serverInfo"])
+    check("connector introduces itself", hello["protocolVersion"] == "2025-06-18" and hello["serverInfo"]["version"] == "1.3.0" and "list_boards" in hello["instructions"], hello["serverInfo"])
     check("connector survives nonsense", mcp.raw("{nonsense")["error"]["code"] == -32700 and mcp.ask("ping") == {})
     tools = mcp.ask("tools/list")["tools"]
     check("connector lists its tools", len(tools) == 6 and all(t["inputSchema"]["type"] == "object" for t in tools), [t["name"] for t in tools])

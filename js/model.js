@@ -110,12 +110,17 @@ const live = (recs, kind) => Object.values(recs).filter(r => r.kind === kind && 
 export const boards = recs => live(recs, 'board').filter(b => !b.v.archived).sort(byPos);
 export const archivedBoards = recs => live(recs, 'board').filter(b => b.v.archived).sort((a, b) => (a.v.name < b.v.name ? -1 : 1));
 export const columnsOf = (recs, boardId) => live(recs, 'column').filter(c => c.v.board === boardId).sort(byPos);
-export const cardsOfBoard = (recs, boardId) => live(recs, 'card').filter(c => c.v.board === boardId).sort(byPos);
+/** Cards in use. Archived ones are only found through archivedCards. */
+const liveCards = recs => live(recs, 'card').filter(c => !c.v.archived);
+export const cardsOfBoard = (recs, boardId) => liveCards(recs).filter(c => c.v.board === boardId).sort(byPos);
+/** Newest finish date first. */
+export const archivedCards = (recs, boardId) => live(recs, 'card').filter(c => c.v.archived && c.v.board === boardId)
+  .sort((a, b) => (b.v.finish ?? '').localeCompare(a.v.finish ?? '') || byPos(a, b));
 
 /** Board id -> number of cards, in one pass, so many boards stay quick. */
 export function cardCounts(recs) {
   const n = new Map();
-  for (const c of live(recs, 'card')) n.set(c.v.board, (n.get(c.v.board) ?? 0) + 1);
+  for (const c of liveCards(recs)) n.set(c.v.board, (n.get(c.v.board) ?? 0) + 1);
   return n;
 }
 
@@ -171,6 +176,17 @@ export function moveBoardChanges(recs, id, to) {
 export const archiveChanges = (recs, id, on) => (on ? [{ id, kind: 'board', set: { archived: true } }]
   : [{ id, kind: 'board', set: { archived: false, pos: (boards(recs).at(-1)?.v.pos ?? 0) + 1 } }]);
 
+export const archiveCardChanges = cards => cards.map(c => ({ id: c.id, kind: 'card', set: { archived: true } }));
+
+/** Bring an archived card back to the end of its column, or of a fitting one if that column is gone. */
+export function restoreCardChanges(recs, id) {
+  const card = recs[id], cols = columnsOf(recs, card.v.board);
+  const to = cols.find(c => c.id === card.v.column) ?? (card.v.finish && cols.find(c => c.v.done)) ?? cols[0];
+  const changes = to ? moveCardChanges(recs, id, to.id) : [{ id, kind: 'card', set: {} }];
+  Object.assign(changes.at(-1).set, { archived: false, finish: card.v.finish ?? null });
+  return changes;
+}
+
 /** Move a card into a column before another card (or to the end). Handles the finish date. */
 export function moveCardChanges(recs, cardId, columnId, beforeId = null, today = localDate()) {
   const card = recs[cardId], col = recs[columnId];
@@ -219,7 +235,7 @@ export function reopenChanges(recs, id) {
 export function duplicateChanges(recs, id) {
   const { groups, here } = placeOf(recs, recs[id]), list = groups.get(here.id);
   const { pos, renumber } = positionAt(list, list.indexOf(recs[id]) + 1);
-  const { todo, todoDone, ...v } = recs[id].v;
+  const { todo, todoDone, todoMark, ...v } = recs[id].v;
   return [...renumber, { id: newId(), kind: 'card', set: { ...v, column: here.id, pos, created: localDate() } }];
 }
 
@@ -236,3 +252,16 @@ export const dueMoment = v => {
 export const isFinished = (recs, card) => !!card.v.finish || !!recs[card.v.column]?.v.done;
 export const isOverdue = (recs, card, now = new Date()) =>
   !!card.v.due && !isFinished(recs, card) && dueMoment(card.v) < now;
+
+/** Unfinished cards that need attention, across all boards: late, due today, and due in the next 7 days. */
+export function agenda(recs, now = new Date()) {
+  const today = localDate(now), last = localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7));
+  const inUse = new Set(boards(recs).map(b => b.id)), out = { late: [], today: [], soon: [] };
+  for (const c of liveCards(recs)) {
+    if (!c.v.due || c.v.due > last || !inUse.has(c.v.board) || isFinished(recs, c)) continue;
+    out[isOverdue(recs, c, now) ? 'late' : c.v.due === today ? 'today' : 'soon'].push(c);
+  }
+  const when = c => `${c.v.due} ${c.v.dueTime ?? '99'}`;
+  for (const list of Object.values(out)) list.sort((a, b) => when(a).localeCompare(when(b)) || byPos(a, b));
+  return out;
+}
