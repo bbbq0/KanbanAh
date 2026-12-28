@@ -60,6 +60,13 @@ ENV = dict(os.environ, KANBAN_TEST_ID=f"KanbanAhTest{os.getpid()}", KANBAN_TEST_
 
 class Page:
     def __init__(self):
+        # Right after a start the first connection can be to a page that is still being replaced.
+        for attempt in range(4):
+            try: return self.connect()
+            except (TimeoutError, OSError, struct.error) as e: print(f"note  reconnecting to the app ({e!r})", flush=True)
+        raise RuntimeError("the app does not answer")
+
+    def connect(self):
         for _ in range(80):
             try:
                 tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{DEBUG}/json", timeout=2))
@@ -73,9 +80,11 @@ class Page:
         self.f = self.sock.makefile("rb")
         while self.f.readline() != b"\r\n": pass
         self.n = 0
+        self.sock.settimeout(6)
         for _ in range(40):
             if self.js("return !!document.querySelector('main')"): break
             time.sleep(.25)
+        self.sock.settimeout(20)
 
     def call(self, method, **params):
         self.n += 1
@@ -209,7 +218,9 @@ try:
         except urllib.error.HTTPError as e: return e.code
     check("ignores stray and forged answers", [get("/favicon.ico"), get("/?code=evil&state=wrong")] == [404, 404])
     check("accepts the real answer", get(f"/?code=C1&state={q['state']}") == 200)
-    time.sleep(1.5)
+    for _ in range(40):
+        if Fake.forms and page.js(STATUS) == "Synced": break
+        time.sleep(.5)
     import hashlib
     proof = base64.urlsafe_b64encode(hashlib.sha256(Fake.forms[0]["code_verifier"].encode()).digest()).decode().rstrip("=")
     check("sign-in proof (PKCE) matches", proof == q["code_challenge"] and Fake.forms[0]["redirect_uri"] == q["redirect_uri"])
@@ -240,9 +251,116 @@ try:
     check("boards are saved in the Documents folder", os.path.exists(BOARDS) and "Buy milk" in open(BOARDS, encoding="utf-8").read())
     page.js("const s = await import('./js/store.js'), c = Object.values(s.recs).find(r => r.v.todo); s.commit([{ id: c.id, kind: 'card', set: { deleted: true } }])")
 
+    # Real right-clicks, sent through the display component.
+    def right(sel):
+        x, y = page.js(f"const r = document.querySelector('{sel}').getBoundingClientRect(); return [r.x + Math.min(40, r.width / 2), r.y + Math.min(12, r.height / 2)]")
+        for kind in ("mousePressed", "mouseReleased"): page.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="right", clickCount=1)
+        time.sleep(.3)
+        return page.js("return [...document.querySelectorAll('.menu button')].map(b => b.firstChild.textContent).join()")
+    def pick(label): page.js(f"[...document.querySelectorAll('.menu button')].find(b => b.firstChild.textContent === '{label}').click(); await new Promise(r => setTimeout(r, 150))")
+    before, after = os.path.join(DATA, "menu-before.txt"), os.path.join(DATA, "menu-after.txt")
+    page.js("const M = await import('./js/model.js'), s = await import('./js/store.js'), b = M.boards(s.recs)[0], c = M.columnsOf(s.recs, b.id)[0]; s.commit([{ id: 'menucard', kind: 'card', set: { board: b.id, column: c.id, pos: 1, title: 'Menu card', desc: '', priority: 'low', tags: [] } }])")
+    menus = [right(".card[data-id=menucard]"), right(".column header h2"), right(".board-link"), right(".topbar"), right(".sidebar > .grow")]
+    wanted = ["Open,Move to,Priority,Mark finished,Duplicate,Delete", "Add card,Edit column,Collapse,Add column", "Open,Edit board,Move up,Move down,Archive,Delete",
+              "Add card,Add column,Add from To Do,Show calendar,Manage boards", "New board,Manage boards,Import Kanban Tasker"]
+    check("right-click shows the app's own menus", menus == wanted and not os.path.exists(before), menus)
+    right(".card[data-id=menucard]")
+    shot("menu")
+    pick("Priority"); pick("High")
+    right(".card[data-id=menucard]"); pick("Move to"); shot("menu-move"); pick("In Progress")
+    WHERE = "const s = await import('./js/store.js'), c = s.recs.menucard.v; return [c.priority, s.recs[c.column].v.name, !!c.finish, !!c.deleted]"
+    moved = page.js(WHERE)
+    right(".card[data-id=menucard]"); pick("Mark finished")
+    done = page.js(WHERE)
+    check("menu changes priority, moves and finishes a card", moved == ["high", "In Progress", False, False] and done == ["high", "Completed", True, False], [moved, done])
+    page.js("document.querySelector('.card[data-id=menucard]').focus(); document.querySelector('.card[data-id=menucard]').dispatchEvent(new PointerEvent('contextmenu', { bubbles: true, cancelable: true, pointerType: '' }))")
+    for key in ("ArrowUp", "Enter"): page.call("Input.dispatchKeyEvent", type="keyDown", key=key, code=key, windowsVirtualKeyCode={"ArrowUp": 38, "Enter": 13}[key], text="\r" if key == "Enter" else ""); page.call("Input.dispatchKeyEvent", type="keyUp", key=key, code=key)
+    time.sleep(.3)
+    check("menus work from the keyboard", page.js(WHERE)[3] and not page.js("return !!document.querySelector('.menu')"), page.js(WHERE))
+    page.js("const i = document.querySelector('.search input'); i.value = 'helo wrld'; i.focus(); i.select()")
+    right(".search input")
+    seen = [open(f).read() if os.path.exists(f) else "none" for f in (before, after)]
+    check("text boxes keep only editing commands", "copy" in seen[1] and "paste" in seen[1] and not any(x in seen[1].lower() for x in ("save", "print", "reload", "inspect", "share")), seen)
+    page.js("document.querySelector('.search input').value = ''")
+
+    page.js('''const M = await import('./js/model.js'), s = await import('./js/store.js');
+      for (const n of ['Extra one', 'Extra two']) s.commit(M.newBoardChanges(s.recs, n));
+      window.names = () => [...document.querySelectorAll('.board-link .name')].map(x => x.textContent).join();
+      window.act = l => document.querySelector(`dialog [aria-label="${l}"]`).click();
+      document.querySelector('[aria-label="Manage boards"]').click(); await new Promise(r => setTimeout(r, 200))''')
+    shot("manage")
+    order = page.js("const a = names(); act('Move Extra two up'); const b = names(); act('Move Extra two to the top'); const c = names(), f = document.activeElement.getAttribute('aria-label'); act('Move Extra two down'); act('Move Extra two down'); return [a, b, c, f, names()]")
+    check("boards are put in order with buttons", order == ["Desk,Extra one,Extra two", "Desk,Extra two,Extra one", "Extra two,Desk,Extra one", "Move Extra two down", "Desk,Extra one,Extra two"], order)
+    check("boards can't be dragged in the list", page.js("return !document.querySelector('.sidebar [draggable=true]')"))
+    page.js("act('Archive Extra one')")
+    archived = page.js("return [names(), document.querySelector('.manage').innerText.includes('Restore')]")
+    check("archiving hides a board", archived == ["Desk,Extra two", True], archived)
+    check("restoring brings it back", page.js("act('Restore Extra one'); return names()") == "Desk,Extra two,Extra one")
+    page.js("act('Archive Extra one'); act('Archive Extra two'); document.querySelector('dialog .icon-btn').click()")
+
+    # The connector, used as an assistant uses it.
+    class Mcp:
+        def __init__(self):
+            self.p = subprocess.Popen([os.path.join(OUT, "KanbanAhConnector.exe")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=ENV)
+            self.n = 0
+        def raw(self, text):
+            self.p.stdin.write(text.encode() + b"\n"); self.p.stdin.flush()
+            return json.loads(self.p.stdout.readline())
+        def ask(self, method, **params):
+            self.n += 1
+            r = self.raw(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}, ensure_ascii=False))
+            assert r["id"] == self.n, r
+            return r["result"] if "result" in r else r["error"]
+        def tool(self, name, **args):
+            r = self.ask("tools/call", name=name, arguments=args)
+            return (r["isError"], r["content"][0]["text"] if r["isError"] else json.loads(r["content"][0]["text"]))
+    mcp = Mcp()
+    check("an unknown first request is refused, so newer clients fall back", mcp.ask("server/discover")["code"] == -32601)
+    hello = mcp.ask("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "claude-code", "version": "1"})
+    mcp.p.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    check("connector introduces itself", hello["protocolVersion"] == "2025-06-18" and hello["serverInfo"]["version"] == "1.2.0" and "list_boards" in hello["instructions"], hello["serverInfo"])
+    check("connector survives nonsense", mcp.raw("{nonsense")["error"]["code"] == -32700 and mcp.ask("ping") == {})
+    tools = mcp.ask("tools/list")["tools"]
+    check("connector lists its tools", len(tools) == 6 and all(t["inputSchema"]["type"] == "object" for t in tools), [t["name"] for t in tools])
+    off = mcp.tool("list_boards")
+    check("assistants are refused until the user allows them", off[0] and "turned off" in off[1], off)
+    page.js("[...document.querySelectorAll('.side-action')].at(-1).click(); await new Promise(r => setTimeout(r, 300)); press('Choose boards and connect'); await new Promise(r => setTimeout(r, 300)); document.querySelector('dialog input').click(); await new Promise(r => setTimeout(r, 400))")
+    empty = mcp.tool("list_boards")
+    check("allowed, but no board is shared by itself", empty == (False, {"boards": []}), empty)
+    page.js("document.querySelector('dialog .todo-list input').click(); await new Promise(r => setTimeout(r, 200))")
+    shot("connect")
+    check("settings show how to connect", all(x in page.js("return document.querySelector('dialog').innerText") for x in ("claude mcp add --scope user kanbanah -- ", "codex mcp add kanbanah -- ", "KanbanAhConnector.exe")))
+    page.js("document.querySelector('dialog .icon-btn').click()")
+    boards = mcp.tool("list_boards")
+    check("the ticked board can be used", not boards[0] and [b["name"] for b in boards[1]["boards"]] == ["Desk"], boards)
+    added = mcp.tool("add_card", board="Desk", title="Prüfen 日本 🎉", description="line 1\nline 2", column="To Do")
+    seen = page.js("const s = await import('./js/store.js'), c = Object.values(s.recs).find(r => r.v.title?.startsWith('Prüfen')); return [c.v.title, c.v.desc, s.recs[c.v.column].v.name, [...document.querySelectorAll('.card h3')].some(x => x.textContent === c.v.title)]")
+    check("Claude adds a card, shown at once", not added[0] and seen == ["Prüfen 日本 🎉", "line 1\nline 2", "To Do", True], [added, seen])
+    moved = mcp.tool("move_card", card=added[1]["card"]["id"], column="Completed")
+    time.sleep(1.6)
+    notice = page.js("return document.querySelector('#toasts').innerText")
+    shot("assistant")
+    check("Claude moves the card, and the user can undo", moved[1]["card"].get("finished") and "Claude made 2 changes" in notice and "Undo" in notice, notice)
+    script = subprocess.run([os.path.join(OUT, "KanbanAhConnector.exe"), "get_card", "-"], input=json.dumps({"card": added[1]["card"]["id"]}).encode(), capture_output=True, env=ENV)
+    wrong = subprocess.run([os.path.join(OUT, "KanbanAhConnector.exe"), "get_card", "{}"], capture_output=True, env=ENV)
+    check("scripts can use it too", script.returncode == 0 and json.loads(script.stdout)["column"] == "Completed" and wrong.returncode == 1, [script.stderr, wrong.stderr])
+
     for h in windows(app.pid): user32.PostMessageW(h, 0x112, 0xF060, 0)  # what the X button sends
     time.sleep(.5)
     check("close button hides, app keeps running", app.poll() is None and not visible(app.pid))
+    others = [Mcp() for _ in range(5)]
+    results = []
+    threads = [threading.Thread(target=lambda m=m: results.extend(m.tool("add_card", board="Desk", title="At once")[0] for _ in range(4))) for m in others]
+    for t in threads: t.start()
+    for t in threads: t.join()
+    count = page.js("const s = await import('./js/store.js'); return Object.values(s.recs).filter(r => r.v.title === 'At once').length")
+    check("five assistants at once, window hidden", results == [False] * 20 and count == 20, [results.count(False), count])
+    page.js("await (await import('./js/host.js')).call('setAssistants', { on: false })")
+    off = mcp.tool("list_boards")
+    check("switching it off cuts everyone off", off[0] and "turned off" in off[1], off)
+    for m in [mcp, *others]: m.p.stdin.close()
+    check("connector ends with its assistant", all(m.p.wait(5) == 0 for m in [mcp, *others]))
+    page.js("const s = await import('./js/store.js'); s.commit(Object.values(s.recs).filter(r => r.kind === 'card' && !r.v.deleted).map(r => ({ id: r.id, kind: 'card', set: { deleted: true } })))")
 
     page.js("""const M = await import('./js/model.js'), o = M.parseDoc(cloud.text), b = Object.values(o).find(r => r.kind === 'board');
       M.applyChanges(o, [{ id: b.id, kind: 'board', set: { name: 'Renamed on phone' } }]); cloud.text = M.serialize(o); cloud.v++; cloud.gets = 0;
@@ -261,10 +379,12 @@ try:
         time.sleep(1)
     check("reminder fires while hidden", page.js(FIRED) == 1)
 
-    page.js("cloud.gets = 0")
+    # Counted in the app's own ticks, because a busy PC stretches the seconds.
+    time.sleep(5)  # lets the sync for earlier edits finish
+    page.js("window.ticks = 0; chrome.webview.addEventListener('message', e => { if (e.data.event === 'tick') window.ticks++; }); cloud.gets = 0")
     time.sleep(33)
-    idle_syncs = page.js("return cloud.gets")
-    check("keeps syncing with nobody touching it", idle_syncs in (2, 3), f"{idle_syncs} syncs in 33s, one per 15s expected")
+    idle_syncs, ticks = page.js("return [cloud.gets, ticks]")
+    check("keeps syncing with nobody touching it", ticks >= 4 and ticks // 3 <= idle_syncs <= ticks // 3 + 1, f"{idle_syncs} syncs in {ticks} ticks, one per 3 expected")
 
     SYNC = "const od = await import('./js/onedrive.js'), s = await import('./js/store.js'); try { await od.sync(s); return 'ok'; } catch (e) { return e.constructor.name + ': ' + e.message; }"
     for _ in range(8):
@@ -313,7 +433,8 @@ try:
     ENV.update(KANBAN_TEST_DATA=NEW, KANBAN_TEST_OLD=OLD)
     app = start("--hidden")
     page = Page()
-    check("boards made under the old name are brought over", page.js("return document.querySelector('h1').textContent") == "Renamed on phone" and os.path.isdir(os.path.join(OLD, "WebView")))
+    brought = page.js("return document.querySelector('h1')?.textContent ?? document.body.innerText")
+    check("boards made under the old name are brought over", brought == "Renamed on phone" and os.path.isdir(os.path.join(OLD, "WebView")), brought)
     subprocess.run([EXE, "--quit"], env=ENV, timeout=20)
     app.wait(5)
     gone()

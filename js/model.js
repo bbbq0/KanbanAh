@@ -106,7 +106,9 @@ export function applyChanges(recs, changes) {
 const byPos = (a, b) => (a.v.pos ?? 0) - (b.v.pos ?? 0) || (a.id < b.id ? -1 : 1);
 const live = (recs, kind) => Object.values(recs).filter(r => r.kind === kind && !r.v.deleted);
 
-export const boards = recs => live(recs, 'board').sort(byPos);
+/** Boards in use. Archived ones keep their cards but take part in nothing: no lists, calendar or reminders. */
+export const boards = recs => live(recs, 'board').filter(b => !b.v.archived).sort(byPos);
+export const archivedBoards = recs => live(recs, 'board').filter(b => b.v.archived).sort((a, b) => (a.v.name < b.v.name ? -1 : 1));
 export const columnsOf = (recs, boardId) => live(recs, 'column').filter(c => c.v.board === boardId).sort(byPos);
 export const cardsOfBoard = (recs, boardId) => live(recs, 'card').filter(c => c.v.board === boardId).sort(byPos);
 
@@ -158,6 +160,17 @@ export function positionAt(list, i) {
   };
 }
 
+/** Move a board so that it becomes number `to` (from 0) in the list. */
+export function moveBoardChanges(recs, id, to) {
+  const others = boards(recs).filter(b => b.id !== id);
+  const { pos, renumber } = positionAt(others, Math.min(Math.max(to, 0), others.length));
+  return [...renumber, { id, kind: 'board', set: { pos } }];
+}
+
+/** Archive a board, or bring it back at the end of the list. */
+export const archiveChanges = (recs, id, on) => (on ? [{ id, kind: 'board', set: { archived: true } }]
+  : [{ id, kind: 'board', set: { archived: false, pos: (boards(recs).at(-1)?.v.pos ?? 0) + 1 } }]);
+
 /** Move a card into a column before another card (or to the end). Handles the finish date. */
 export function moveCardChanges(recs, cardId, columnId, beforeId = null, today = localDate()) {
   const card = recs[cardId], col = recs[columnId];
@@ -172,6 +185,42 @@ export function moveCardChanges(recs, cardId, columnId, beforeId = null, today =
     else if (from?.v.done && !col.v.done && card.v.finish) set.finish = null;
   }
   return [...renumber, { id: cardId, kind: 'card', set }];
+}
+
+/** A new card's fields, at the end of a column. */
+export const blankCard = (col, cards, title) => ({
+  board: col.v.board, column: col.id, pos: (cards.at(-1)?.v.pos ?? 0) + 1, title, desc: '', priority: 'low', tags: [],
+  created: localDate(), start: null, due: null, dueTime: null, reminder: null, finish: col.v.done ? localDate() : null,
+});
+
+const placeOf = (recs, card) => {
+  const { cols, groups } = groupCards(recs, card.v.board);
+  return { cols, groups, here: cols.find(c => groups.get(c.id).includes(card)) };
+};
+
+/** Finish a card, moving it to the finished column if there is one. */
+export function finishChanges(recs, id, today = localDate()) {
+  const to = placeOf(recs, recs[id]).cols.find(c => c.v.done);
+  return to ? moveCardChanges(recs, id, to.id, null, today) : [{ id, kind: 'card', set: { finish: today } }];
+}
+
+/** Reopen a card, moving it out of a finished column. null if every column is a finished one. */
+export function reopenChanges(recs, id) {
+  const { cols, here } = placeOf(recs, recs[id]);
+  if (!here?.v.done) return [{ id, kind: 'card', set: { finish: null } }];
+  const to = cols.find(c => !c.v.done);
+  if (!to) return null;
+  const changes = moveCardChanges(recs, id, to.id);
+  changes.at(-1).set.finish = null;
+  return changes;
+}
+
+/** A copy right below the original, not linked to its To Do task. */
+export function duplicateChanges(recs, id) {
+  const { groups, here } = placeOf(recs, recs[id]), list = groups.get(here.id);
+  const { pos, renumber } = positionAt(list, list.indexOf(recs[id]) + 1);
+  const { todo, todoDone, ...v } = recs[id].v;
+  return [...renumber, { id: newId(), kind: 'card', set: { ...v, column: here.id, pos, created: localDate() } }];
 }
 
 // ---- Dates: stored as local 'YYYY-MM-DD' and 'HH:MM' ----

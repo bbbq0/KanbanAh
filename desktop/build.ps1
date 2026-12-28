@@ -45,13 +45,16 @@ $name = if ($Test) { 'KanbanAhTest' } else { 'KanbanAh' }
 $app = "$Out\$name"
 New-Item -ItemType Directory -Force "$app\app\icons" | Out-Null
 
-$options = @('/nologo', '/noconfig', '/nostdlib', '/target:winexe', '/platform:x64', '/optimize', '/warnaserror', '/langversion:7.3',
-    "/out:$app\$name.exe", "/win32icon:$PSScriptRoot\kanban.ico", "/win32manifest:$PSScriptRoot\app.manifest", "/r:$core", "/lib:$ref,$ref\Facades")
-$options += 'mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Net.Http', 'System.Security',
+$common = @('/nologo', '/noconfig', '/nostdlib', '/platform:x64', '/optimize', '/warnaserror', '/langversion:7.3', "/win32icon:$PSScriptRoot\kanban.ico", "/lib:$ref,$ref\Facades")
+$common += 'mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Net.Http', 'System.Security',
     'System.Web', 'System.Web.Extensions', 'System.Runtime' | ForEach-Object { "/r:$_.dll" }
-if ($Test) { $options += '/define:TEST' }
-& "$vs\MSBuild\Current\Bin\Roslyn\csc.exe" $options "$PSScriptRoot\Program.cs" "$PSScriptRoot\OneDriveAuth.cs"
-if ($LASTEXITCODE) { throw 'The build failed. If KanbanAh is running from the build folder, quit it from the tray icon first.' }
+if ($Test) { $common += '/define:TEST' }
+function Build-Program($options) {
+    & "$vs\MSBuild\Current\Bin\Roslyn\csc.exe" $common $options "$PSScriptRoot\ApiPipe.cs"
+    if ($LASTEXITCODE) { throw 'The build failed. If KanbanAh is running from the build folder, quit it from the tray icon first.' }
+}
+Build-Program '/target:winexe', "/out:$app\$name.exe", "/win32manifest:$PSScriptRoot\app.manifest", "/r:$core", "$PSScriptRoot\Program.cs", "$PSScriptRoot\OneDriveAuth.cs", "$PSScriptRoot\ApiServer.cs"
+Build-Program '/target:exe', "/out:$app\KanbanAhConnector.exe", "$PSScriptRoot\Connector.cs"
 
 Copy-Item $core, "$webview\build\native\x64\WebView2Loader.dll" $app -Force
 Copy-Item "$webview\LICENSE.txt" "$app\WebView2-LICENSE.txt" -Force

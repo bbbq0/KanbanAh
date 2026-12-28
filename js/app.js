@@ -6,8 +6,11 @@ import * as file from './file.js';
 import { readKanbanTasker, importChanges } from './importer.js';
 import { h, icon, iconButton, toast, dialog, field, select } from './ui.js';
 import * as drag from './drag.js';
+import { showMenu } from './menu.js';
 import { platform, isNative, call, onHost } from './host.js';
 import { setupView } from './setup.js';
+import * as api from './api.js';
+import { connectDialog, connectSummary } from './connect.js';
 
 const { recs, commit } = store;
 const root = document.getElementById('app');
@@ -90,9 +93,9 @@ function render() {
 function sidebar(board) {
   const counts = M.cardCounts(recs);
   return h('nav', { class: 'sidebar', 'aria-label': 'Boards', 'data-scroll': 'nav' },
-    h('div', { class: 'side-head' }, h('strong', null, 'Boards'), iconButton('plus', 'New board', () => boardDialog())),
+    h('div', { class: 'side-head' }, h('strong', null, 'Boards'), h('span', { class: 'grow' }), iconButton('list', 'Manage boards', manageDialog), iconButton('plus', 'New board', () => boardDialog())),
     h('ul', null, M.boards(recs).map(b => h('li', null,
-      h('button', { type: 'button', class: 'board-link', 'aria-current': b.id === board?.id ? 'page' : null, title: b.v.notes || null, onclick: () => openBoard(b.id) },
+      h('button', { type: 'button', class: 'board-link', 'data-id': b.id, 'data-focus': b.id, 'aria-current': b.id === board?.id ? 'page' : null, title: b.v.notes || null, onclick: () => openBoard(b.id) },
         h('span', { class: 'name' }, b.v.name), h('span', { class: 'count' }, counts.get(b.id) ?? 0))))),
     h('span', { class: 'grow' }),
     h('button', { type: 'button', class: 'side-action', onclick: todoDialog }, icon('check'), 'Add from To Do'),
@@ -119,11 +122,13 @@ function topbar(board) {
 }
 
 function welcome() {
+  const archived = M.archivedBoards(recs).length;
   return h('section', { class: 'welcome' },
-    h('h2', null, 'No boards yet'),
+    h('h2', null, archived ? 'All boards are archived' : 'No boards yet'),
     h('p', null, 'Start a new board, bring your boards over from Kanban Tasker, or connect OneDrive if you already use this app on another device.'),
     h('div', { class: 'row' },
       h('button', { type: 'button', class: 'primary', onclick: () => boardDialog() }, 'New board'),
+      archived > 0 && h('button', { type: 'button', onclick: manageDialog }, 'Show archived boards'),
       h('button', { type: 'button', onclick: pickImport }, 'Import Kanban Tasker'),
       h('button', { type: 'button', onclick: () => connect() }, 'Connect OneDrive')));
 }
@@ -141,9 +146,18 @@ function boardView(board) {
     h('button', { type: 'button', class: 'add-column', onclick: () => columnDialog(board) }, icon('plus'), 'Add column'));
 }
 
+const toggleFold = col => { prefs.folded[col.id] = !prefs.folded[col.id] || undefined; savePrefs(); render(); };
+function startAdding(col) {
+  delete prefs.folded[col.id];
+  savePrefs();
+  Object.assign(view, { mode: 'board', adding: col.id, draft: '' });
+  render();
+  root.querySelector('[data-focus=quick]').focus();
+}
+
 function column(col, cards) {
   const folded = !!prefs.folded[col.id];
-  const toggle = () => { prefs.folded[col.id] = !folded || undefined; savePrefs(); render(); };
+  const toggle = () => toggleFold(col);
   const count = h('span', { class: 'count' }, cards.length);
   if (folded) {
     return h('section', { class: 'column folded', 'data-id': col.id, 'aria-label': col.v.name },
@@ -158,12 +172,7 @@ function column(col, cards) {
     h('div', { class: 'cards', 'data-scroll': col.id }, shown.map(cardView),
       shown.length < cards.length && h('p', { class: 'hidden-note' }, `${plural(cards.length - shown.length, 'card')} hidden by filter`)),
     view.adding === col.id ? quickAdd(col, cards) : h('button', {
-      type: 'button', class: 'add-card', onclick: () => {
-        view.adding = col.id;
-        view.draft = '';
-        render();
-        root.querySelector('[data-focus=quick]').focus();
-      },
+      type: 'button', class: 'add-card', onclick: () => startAdding(col),
     }, icon('plus'), 'Add card'));
 }
 
@@ -188,10 +197,6 @@ function quickAdd(col, cards) {
       iconButton('close', 'Cancel', stop)));
 }
 
-const blankCard = (col, cards, title) => ({
-  board: col.v.board, column: col.id, pos: (cards.at(-1)?.v.pos ?? 0) + 1, title, desc: '', priority: 'low', tags: [],
-  created: M.localDate(), start: null, due: null, dueTime: null, reminder: null, finish: col.v.done ? M.localDate() : null,
-});
 
 function cardView(card) {
   const { v } = card, done = M.isFinished(recs, card), late = M.isOverdue(recs, card);
@@ -260,13 +265,58 @@ function groupDue(board) {
 
 // ---- Dialogs ----
 
+/** Both return whether it was done. */
+function archiveBoard(board) {
+  const open = M.cardsOfBoard(recs, board.id).filter(c => !M.isFinished(recs, c)).length;
+  if (open && !confirm(`${board.v.name} still has ${plural(open, 'unfinished card')}. Archive it anyway?`)) return false;
+  commitUndoable(M.archiveChanges(recs, board.id, true), `Archived ${board.v.name}`);
+  return true;
+}
+function deleteBoard(board) {
+  if (!confirm(`Delete "${board.v.name}" and its ${plural(M.cardsOfBoard(recs, board.id).length, 'card')}?`)) return false;
+  commitUndoable([{ id: board.id, kind: 'board', set: { deleted: true } }], `Deleted ${board.v.name}`);
+  return true;
+}
+
+function manageDialog() {
+  view.drawer = false;
+  render();
+  const body = h('div', { class: 'manage' });
+  dialog({ title: 'Manage boards', body, wide: true });
+  const draw = focus => {
+    const list = M.boards(recs), archived = M.archivedBoards(recs), counts = M.cardCounts(recs);
+    const move = (b, to, name) => { commit(M.moveBoardChanges(recs, b.id, to)); draw([b.id, name]); };
+    const row = (b, ...actions) => h('li', { 'data-id': b.id }, h('span', { class: 'name' }, b.v.name, h('small', null, plural(counts.get(b.id) ?? 0, 'card'))), actions);
+    body.replaceChildren(...[
+      h('h3', null, 'Order'),
+      list.length ? h('ul', null, list.map((b, i) => row(b,
+        iconButton('top', `Move ${b.v.name} to the top`, () => move(b, 0, 'top'), { 'data-move': 'top', disabled: i === 0 }),
+        iconButton('up', `Move ${b.v.name} up`, () => move(b, i - 1, 'up'), { 'data-move': 'up', disabled: i === 0 }),
+        iconButton('down', `Move ${b.v.name} down`, () => move(b, i + 1, 'down'), { 'data-move': 'down', disabled: i === list.length - 1 }),
+        h('button', { type: 'button', 'aria-label': `Archive ${b.v.name}`, onclick: () => { if (archiveBoard(b)) draw(); } }, 'Archive')))) : h('p', { class: 'muted' }, 'No boards in use.'),
+      h('h3', null, 'Archived'),
+      archived.length ? h('ul', null, archived.map(b => row(b,
+        h('button', { type: 'button', 'aria-label': `Restore ${b.v.name}`, onclick: () => { commit(M.archiveChanges(recs, b.id, false)); draw(); } }, 'Restore'),
+        h('button', { type: 'button', class: 'danger', 'aria-label': `Delete ${b.v.name}`, onclick: () => { if (deleteBoard(b)) draw(); } }, 'Delete'))))
+        : h('p', { class: 'muted' }, 'Archived boards keep all their cards, but are hidden from the list and the calendar and send no reminders. You can restore them at any time.'),
+    ]);
+    if (!focus) return;
+    // Keep the keyboard on the board that moved, also when it reaches the end of the list.
+    const el = body.querySelector(`[data-id="${focus[0]}"]`);
+    (el?.querySelector(`[data-move=${focus[1]}]:enabled`) ?? el?.querySelector('[data-move]:enabled'))?.focus();
+    el?.scrollIntoView({ block: 'nearest' });
+  };
+  draw();
+}
+
 function boardDialog(board) {
   const name = h('input', { value: board?.v.name ?? '', maxlength: 200, required: true });
   const notes = h('textarea', { rows: 4, value: board?.v.notes ?? '' });
   const start = [name.value, notes.value].join('\0');
-  dialog({
+  const dlg = dialog({
     title: board ? 'Edit board' : 'New board', submit: board ? 'Save' : 'Create board',
-    body: [field('Name', name), field('Notes', notes)],
+    body: [field('Name', name), field('Notes', notes), board && h('div', { class: 'row' },
+      h('button', { type: 'button', onclick: () => { if (archiveBoard(board)) dlg.close(); } }, icon('archive'), 'Archive board'))],
     isDirty: () => [name.value, notes.value].join('\0') !== start,
     onsubmit: () => {
       if (!name.value.trim()) { name.focus(); toast('Give the board a name.'); return false; }
@@ -279,14 +329,7 @@ function boardDialog(board) {
         openBoard(changes[0].id);
       }
     },
-    danger: board && {
-      label: 'Delete board',
-      run: () => {
-        const n = M.cardsOfBoard(recs, board.id).length;
-        if (!confirm(`Delete "${board.v.name}" and its ${plural(n, 'card')}?`)) return false;
-        commitUndoable([{ id: board.id, kind: 'board', set: { deleted: true } }], `Deleted ${board.v.name}`);
-      },
-    },
+    danger: board && { label: 'Delete board', run: () => deleteBoard(board) },
   });
 }
 
@@ -349,7 +392,7 @@ const columnSelect = value => {
 };
 
 function cardDialog(card, col, draftTitle = '') {
-  const v = card?.v ?? blankCard(col, M.groupCards(recs, col.v.board).groups.get(col.id), draftTitle);
+  const v = card?.v ?? M.blankCard(col, M.groupCards(recs, col.v.board).groups.get(col.id), draftTitle);
   const input = (type, value) => h('input', { type, value: value ?? '' });
   const title = h('textarea', { rows: 2, value: v.title, maxlength: 1000, class: 'title-input' });
   const desc = h('textarea', { rows: 6, value: v.desc ?? '' });
@@ -413,7 +456,7 @@ function cardDialog(card, col, draftTitle = '') {
       if (!card) {
         const target = recs[place.value];
         const cards = M.groupCards(recs, target.v.board).groups.get(target.id);
-        const base = blankCard(target, cards, now.title);
+        const base = M.blankCard(target, cards, now.title);
         commit([{ id: M.newId(), kind: 'card', set: { ...base, ...now, finish: now.finish ?? base.finish } }]);
         return;
       }
@@ -433,6 +476,84 @@ function cardDialog(card, col, draftTitle = '') {
   });
   if (!card) title.focus();
 }
+
+// ---- Right-click menus ----
+
+function cardMenu(card) {
+  const done = M.isFinished(recs, card), reopen = done && M.reopenChanges(recs, card.id);
+  const columns = board => M.columnsOf(recs, board).map(c => ({
+    label: c.v.name, disabled: c.id === card.v.column, run: () => commitUndoable(M.moveCardChanges(recs, card.id, c.id), `Moved to ${c.v.name}`),
+  }));
+  const others = M.boards(recs).filter(b => b.id !== card.v.board);
+  return [
+    { label: 'Open', run: () => cardDialog(card) },
+    { label: 'Move to', items: () => [...columns(card.v.board), others.length && null, others.length && {
+      label: 'Another board', items: () => others.map(b => ({ label: b.v.name, items: () => columns(b.id) })),
+    }].filter(x => x !== 0) },
+    { label: 'Priority', items: () => PRIORITIES.map(([value, label]) => ({
+      label, checked: card.v.priority === value, run: () => commit([{ id: card.id, kind: 'card', set: { priority: value } }]),
+    })) },
+    done ? { label: 'Reopen', disabled: !reopen, run: () => commitUndoable(reopen, `Reopened ${card.v.title}`) }
+      : { label: 'Mark finished', run: () => commitUndoable(M.finishChanges(recs, card.id), `Finished ${card.v.title}`) },
+    { label: 'Duplicate', run: () => commitUndoable(M.duplicateChanges(recs, card.id), 'Card duplicated') },
+    null,
+    { label: 'Delete', danger: true, run: () => commitUndoable([{ id: card.id, kind: 'card', set: { deleted: true } }], 'Card deleted') },
+  ];
+}
+
+const columnMenu = col => [
+  { label: 'Add card', run: () => startAdding(col) },
+  { label: 'Edit column', run: () => columnDialog(recs[col.v.board], col) },
+  { label: prefs.folded[col.id] ? 'Expand' : 'Collapse', run: () => toggleFold(col) },
+  null,
+  { label: 'Add column', run: () => columnDialog(recs[col.v.board]) },
+];
+
+function boardMenu(board) {
+  const list = M.boards(recs), i = list.indexOf(board);
+  return [
+    { label: 'Open', run: () => openBoard(board.id) },
+    { label: 'Edit board', run: () => boardDialog(board) },
+    null,
+    { label: 'Move up', disabled: i === 0, run: () => commit(M.moveBoardChanges(recs, board.id, i - 1)) },
+    { label: 'Move down', disabled: i === list.length - 1, run: () => commit(M.moveBoardChanges(recs, board.id, i + 1)) },
+    null,
+    { label: 'Archive', run: () => archiveBoard(board) },
+    { label: 'Delete', danger: true, run: () => deleteBoard(board) },
+  ];
+}
+
+const listMenu = () => [
+  { label: 'New board', run: () => boardDialog() }, { label: 'Manage boards', run: manageDialog }, { label: 'Import Kanban Tasker', run: pickImport },
+];
+
+function spaceMenu(board) {
+  if (!board) return listMenu();
+  return [
+    { label: 'Add card', run: () => startAdding(M.columnsOf(recs, board.id)[0]) },
+    { label: 'Add column', run: () => columnDialog(board) },
+    { label: 'Add from To Do', run: todoDialog },
+    null,
+    { label: view.mode === 'board' ? 'Show calendar' : 'Show board', run: () => { view.mode = view.mode === 'board' ? 'calendar' : 'board'; render(); } },
+    { label: 'Manage boards', run: manageDialog },
+  ];
+}
+
+document.addEventListener('contextmenu', e => {
+  const at = s => e.target.closest?.(s), id = s => recs[at(s)?.dataset.id];
+  // Text boxes keep cut, copy and paste. On a touch screen, press and hold drags the card.
+  if (e.pointerType === 'touch' || at('textarea, input:not([type=checkbox])') || (at('dialog') && String(getSelection()))) return;
+  e.preventDefault();
+  if (drag.dragging || at('dialog, .menu, .toast')) return;
+  const card = id('.card'), board = id('.board-link'), col = id('.column');
+  const items = card ? cardMenu(card) : board ? boardMenu(board) : at('.sidebar') ? listMenu() : col ? columnMenu(col) : spaceMenu(currentBoard());
+  let { clientX: x, clientY: y } = e;
+  if (e.pointerType === '') { // the menu key or Shift+F10
+    const r = (at('.card, .board-link, .column') ?? e.target).getBoundingClientRect();
+    [x, y] = [r.left + 16, r.top + Math.min(24, r.height)];
+  }
+  showMenu(x, y, items);
+});
 
 // ---- Import and backup ----
 
@@ -602,6 +723,8 @@ function settingsDialog() {
   const autoBox = h('input', { type: 'checkbox', onchange: e => call('setAutoStart', { on: e.target.checked }).then(on => { autoBox.checked = on; }).catch(x => toast(x.message)) });
   const autoStart = h('label', { class: 'check' }, autoBox, h('span', null, 'Start with Windows', h('small', null, 'Starts hidden in the notification area and keeps syncing.')));
   if (platform === 'windows') call('getAutoStart').then(on => { autoBox.checked = on; }).catch(console.error);
+  const assistants = h('p', { class: 'muted' });
+  if (platform === 'windows') call('getAssistants').then(a => { assistants.textContent = connectSummary(a.on); }).catch(console.error);
   const draw = () => {
     const acct = od.account();
     body.replaceChildren(
@@ -633,6 +756,10 @@ function settingsDialog() {
         h('button', { type: 'button', onclick: () => { dlg.close(); pickImport(); } }, 'Import Kanban Tasker'),
         h('button', { type: 'button', onclick: saveBackup }, 'Save backup'),
         h('button', { type: 'button', onclick: restoreBackup }, 'Restore backup')),
+      ...(platform === 'windows' ? [
+        h('h3', null, 'Claude and GPT'), assistants,
+        h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => { dlg.close(); connectDialog(); } }, 'Choose boards and connect')),
+      ] : []),
       h('h3', null, 'Appearance'),
       select([['', 'Match device'], ['light', 'Light'], ['dark', 'Dark']], prefs.theme ?? '', {
         'aria-label': 'Theme', onchange: e => { prefs.theme = e.target.value; savePrefs(); applyTheme(); },
@@ -723,6 +850,31 @@ function syncNow(loud = false) {
   })().finally(() => { running = null; });
 }
 
+// ---- Assistants ----
+
+// Several changes in a row share one message, and one Undo.
+let theirs = [], theirsTimer;
+function answerAssistant({ id, tool, args, client }) {
+  const who = /claude/i.test(client) ? 'Claude' : /codex|openai|gpt/i.test(client) ? 'Codex' : client || 'An assistant';
+  let reply;
+  try {
+    const result = api.run(recs, tool, args, (changes, message) => {
+      theirs.push({ undo: commit(changes), message });
+      clearTimeout(theirsTimer);
+      theirsTimer = setTimeout(() => {
+        const all = theirs;
+        theirs = [];
+        toast(all.length === 1 ? `${who} ${all[0].message}` : `${who} made ${all.length} changes`, { label: 'Undo', run: () => all.reverse().forEach(x => commit(x.undo)) });
+      }, 1200);
+    });
+    reply = { text: JSON.stringify(result), error: false };
+  } catch (e) {
+    if (!(e instanceof api.ApiError)) console.error(e);
+    reply = { text: e.message, error: true };
+  }
+  call('apiReply', { id, reply: JSON.stringify(reply) }).catch(console.error);
+}
+
 // ---- Reminders ----
 
 // iPhone delivers these itself, also while the app is closed.
@@ -790,6 +942,7 @@ try {
 const saveFile = platform === 'windows' ? file.keepFile(store, { onProblem: text => toast(text, null, 15) }) : null;
 await saveFile?.();
 render();
+if (platform === 'windows') onHost('api', answerAssistant);
 if (signedIn) toast('OneDrive connected');
 navigator.storage?.persist?.();
 if (!isNative && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
