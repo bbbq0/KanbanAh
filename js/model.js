@@ -250,6 +250,15 @@ export const dueMoment = v => {
   return new Date(y, m - 1, d, hh, mm, v.dueTime ? 0 : 59);
 };
 export const isFinished = (recs, card) => !!card.v.finish || !!recs[card.v.column]?.v.done;
+/** Days a card stays in view in a finished column, unless its board shows all of them (v.showOld). */
+export const KEEP_DAYS = 7;
+export function isOldFinished(recs, card, now = new Date()) {
+  if (!recs[card.v.column]?.v.done) return false;
+  // Without a finish date, the day it came to the column counts.
+  const day = card.v.finish || localDate(new Date(card.t.column));
+  return day < localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - KEEP_DAYS));
+}
+export const isTucked = (recs, card, now) => !recs[card.v.board]?.v.showOld && isOldFinished(recs, card, now);
 export const isOverdue = (recs, card, now = new Date()) =>
   !!card.v.due && !isFinished(recs, card) && dueMoment(card.v) < now;
 

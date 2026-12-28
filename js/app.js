@@ -67,7 +67,7 @@ function render() {
   if (same) for (const el of root.querySelectorAll('[data-scroll]')) scroll[el.dataset.scroll] = [el.scrollLeft, el.scrollTop];
   const active = document.activeElement;
   const focus = root.contains(active) && active.dataset.focus
-    ? { key: active.dataset.focus, sel: active.matches('input,textarea') ? [active.selectionStart, active.selectionEnd] : null } : null;
+    ? { key: active.dataset.focus, sel: active.matches('input:not([type=checkbox]),textarea') ? [active.selectionStart, active.selectionEnd] : null } : null;
 
   stopDrag?.();
   stopDrag = null;
@@ -156,6 +156,9 @@ const matches = card => {
   return !q || [card.v.title, card.v.desc, ...(card.v.tags ?? [])].some(s => String(s ?? '').toLowerCase().includes(q));
 };
 
+// A search also looks through finished cards that are hidden for their age.
+const inView = card => !!view.query.trim() || !M.isTucked(recs, card);
+
 function boardView(board) {
   const { cols, groups } = M.groupCards(recs, board.id);
   return h('div', { class: 'board', 'data-scroll': 'board' },
@@ -181,16 +184,26 @@ function column(col, cards) {
       h('button', { type: 'button', class: 'unfold', title: `Expand ${col.v.name}`, 'aria-expanded': 'false', onclick: toggle }, count, h('span', null, col.v.name)),
       h('div', { class: 'cards' }));
   }
-  const shown = cards.filter(matches);
+  const kept = cards.filter(inView), shown = kept.filter(matches);
   return h('section', { class: 'column', 'data-id': col.id, 'aria-label': col.v.name },
     h('header', null, h('h2', null, col.v.name), count, h('span', { class: 'grow' }),
       iconButton('fold', `Collapse ${col.v.name}`, toggle),
       iconButton('more', `Edit column ${col.v.name}`, () => columnDialog(currentBoard(), col))),
+    col.v.done && hideOld(col, cards),
     h('div', { class: 'cards', 'data-scroll': col.id }, shown.map(cardView),
-      shown.length < cards.length && h('p', { class: 'hidden-note' }, `${plural(cards.length - shown.length, 'card')} hidden by filter`)),
+      shown.length < kept.length && h('p', { class: 'hidden-note' }, `${plural(kept.length - shown.length, 'card')} hidden by filter`)),
     view.adding === col.id ? quickAdd(col, cards) : h('button', {
       type: 'button', class: 'add-card', onclick: () => startAdding(col),
     }, icon('plus'), 'Add card'));
+}
+
+/** The option in finished columns. It is kept with the board, so it is the same on every device. */
+function hideOld(col, cards) {
+  const hide = !recs[col.v.board].v.showOld, old = cards.filter(c => M.isOldFinished(recs, c)).length;
+  return h('label', { class: 'check hide-old' }, h('input', {
+    type: 'checkbox', checked: hide, 'data-focus': `old-${col.id}`,
+    onchange: e => commit([{ id: col.v.board, kind: 'board', set: { showOld: !e.target.checked } }]),
+  }), h('span', null, `Hide finished over ${M.KEEP_DAYS} days ago${hide && old ? ` (${old})` : ''}`));
 }
 
 function quickAdd(col, cards) {
@@ -199,8 +212,8 @@ function quickAdd(col, cards) {
     const title = view.draft.trim();
     if (!title) return stop();
     view.draft = '';
-    commit([{ id: M.newId(), kind: 'card', set: blankCard(col, cards, title) }]);
-    root.querySelector('[data-focus=quick]')?.scrollIntoView({ block: 'nearest' });
+    commit([{ id: M.newId(), kind: 'card', set: M.blankCard(col, cards, title) }]);
+    root.querySelector('[data-focus=quick]')?.focus(); // ready for the next card, also after clicking Add
     const list = root.querySelector(`[data-scroll="${col.id}"]`);
     if (list) list.scrollTop = list.scrollHeight;
   };
@@ -240,11 +253,11 @@ function cardView(card) {
 /** Alt+arrow keys move the focused card. */
 function nudge(card, key) {
   const { cols, groups } = M.groupCards(recs, card.v.board);
-  const ci = cols.findIndex(c => groups.get(c.id).includes(card)), list = groups.get(cols[ci].id), i = list.indexOf(card);
+  const ci = cols.findIndex(c => groups.get(c.id).includes(card)), list = groups.get(cols[ci].id).filter(inView), i = list.indexOf(card);
   if (key === 'ArrowUp' && i > 0) commit(M.moveCardChanges(recs, card.id, cols[ci].id, list[i - 1].id));
   if (key === 'ArrowDown' && i < list.length - 1) commit(M.moveCardChanges(recs, card.id, cols[ci].id, list[i + 2]?.id));
   const to = cols[ci + (key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : 0)];
-  if (to && to !== cols[ci]) commit(M.moveCardChanges(recs, card.id, to.id, groups.get(to.id)[i]?.id));
+  if (to && to !== cols[ci]) commit(M.moveCardChanges(recs, card.id, to.id, groups.get(to.id).filter(inView)[i]?.id));
   root.querySelector(`[data-focus="${card.id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
@@ -321,6 +334,11 @@ function archiveDialog(board) {
   const find = h('input', { type: 'search', placeholder: 'Search archived cards', 'aria-label': 'Search archived cards', oninput: () => draw() });
   const now = h('div', { class: 'row' }), box = h('div', { class: 'manage' });
   dialog({ title: `Archived cards in ${board.v.name}`, body: [now, find, box], wide: true });
+  const restore = c => {
+    const undo = commit(M.restoreCardChanges(recs, c.id));
+    toast(`Restored ${c.v.title}${M.isTucked(recs, c) ? `. It is hidden in ${recs[c.v.column].v.name}, because it was finished over ${M.KEEP_DAYS} days ago` : ''}`, { label: 'Undo', run: () => commit(undo) });
+    draw();
+  };
   const draw = () => {
     const finished = M.cardsOfBoard(recs, board.id).filter(c => M.isFinished(recs, c)), all = M.archivedCards(recs, board.id);
     const q = find.value.trim().toLowerCase();
@@ -331,7 +349,7 @@ function archiveDialog(board) {
     box.replaceChildren(...[
       list.length > 0 && h('ul', null, list.slice(0, MOST).map(c => h('li', { 'data-id': c.id },
         h('span', { class: 'name' }, c.v.title, h('small', null, c.v.finish ? `Finished ${prettyDate(c.v.finish)}` : 'No finish date')),
-        h('button', { type: 'button', 'aria-label': `Restore ${c.v.title}`, onclick: () => { commitUndoable(M.restoreCardChanges(recs, c.id), `Restored ${c.v.title}`); draw(); } }, 'Restore'),
+        h('button', { type: 'button', 'aria-label': `Restore ${c.v.title}`, onclick: () => restore(c) }, 'Restore'),
         h('button', { type: 'button', class: 'danger', 'aria-label': `Delete ${c.v.title}`, onclick: () => { commitUndoable([{ id: c.id, kind: 'card', set: { deleted: true } }], 'Card deleted'); draw(); } }, 'Delete')))),
       list.length > MOST && h('p', { class: 'muted' }, `Showing the newest ${MOST} of ${list.length}. Search to find older ones.`),
       !list.length && h('p', { class: 'muted' }, all.length ? 'No archived card matches.' : 'Archived cards leave the board but are kept here. You can restore them at any time.'),
@@ -865,19 +883,20 @@ function settingsDialog() {
 const applyTheme = () => { document.documentElement.dataset.theme = prefs.theme ?? ''; };
 
 const status = { state: 'off', at: null, error: '' };
+// Keep these short: the button has a fixed width, so the ones beside it stay put.
 function syncText() {
   switch (status.state) {
     case 'off': return 'Not syncing';
     case 'busy': return 'Syncing…';
-    case 'signin': return 'Sign in again to sync';
-    case 'offline': return 'Offline, will sync later';
+    case 'signin': return 'Sign in again';
+    case 'offline': return 'Offline';
     case 'error': return 'Sync failed';
   }
-  return store.pendingToken() ? 'Changes waiting to sync' : 'Synced';
+  return store.pendingToken() ? 'Waiting to sync' : 'Synced';
 }
 function syncButton() {
   return h('button', {
-    type: 'button', class: `sync ${status.state}`, title: status.error || (status.at ? `Last synced ${status.at.toLocaleTimeString()}` : null),
+    type: 'button', class: `sync ${status.state}`, title: status.error || (status.state === 'offline' ? 'Changes are kept here and sync when you are back online' : status.at ? `Last synced ${status.at.toLocaleTimeString()}` : null),
     onclick: () => {
       if (status.state === 'off') settingsDialog();
       else if (status.state === 'signin') connect();
@@ -1019,6 +1038,9 @@ function checkReminders() {
 }
 
 // ---- Start ----
+
+// Without this a fault in the app looks like a button that does nothing.
+addEventListener('error', e => { if (e.error) toast(`Something went wrong: ${e.message}`, null, 12); });
 
 applyTheme();
 store.onChange(render);

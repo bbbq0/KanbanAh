@@ -228,6 +228,15 @@ try:
     check("sign-in proof (PKCE) matches", proof == q["code_challenge"] and Fake.forms[0]["redirect_uri"] == q["redirect_uri"])
     check("connected and uploaded", page.js(STATUS) == "Synced" and page.js("return cloud.text.includes('Desk')"), page.js("return document.querySelector('dialog')?.innerText.split('\\n')[2]"))
     idle.close()
+    moved = page.js("""const at = () => { const b = document.querySelector('.sync'), r = b.getBoundingClientRect(); return [b.innerText.trim(), Math.round(r.left), Math.round(r.width), Math.round(document.querySelector('.search').getBoundingClientRect().left)]; };
+        const seen = [at()], o = new MutationObserver(() => seen.push(at())); o.observe(document.body, { childList: true, subtree: true });
+        dispatchEvent(new Event('offline')); await new Promise(r => setTimeout(r, 100));
+        document.querySelector('.sync').click();
+        for (let i = 0; i < 50 && at()[0] !== 'Synced'; i++) await new Promise(r => setTimeout(r, 100));
+        o.disconnect(); return seen""")
+    check("the sync status keeps its width, so nothing beside it moves", {"Synced", "Syncing\u2026", "Offline"} <= {m[0] for m in moved} and len({tuple(m[1:]) for m in moved}) == 1 and moved[0][2] == 140 and moved[-1][0] == "Synced", moved)
+    tight = page.js("const b = document.querySelector('.sync'), s = b.querySelector('span'), old = s.textContent; const bad = ['Not syncing', 'Syncing\u2026', 'Sign in again', 'Offline', 'Sync failed', 'Waiting to sync', 'Synced'].filter(t => { s.textContent = t; return b.scrollWidth > b.clientWidth || s.getBoundingClientRect().right > b.getBoundingClientRect().right - 4; }); s.textContent = old; return bad")
+    check("every sync status fits", tight == [], tight)
     if len(sys.argv) > 2:
         page.js("document.querySelector('dialog .icon-btn').click()")
         open(sys.argv[2], "wb").write(base64.b64decode(page.call("Page.captureScreenshot", format="png")["data"]))
@@ -268,6 +277,43 @@ try:
     check("reopening and completing the task in To Do moves the card", reopened and soon(True) and len(page.js("return cloud.todo.sent")) == 1, page.js("return cloud.todo.sent"))
     check("boards are saved in the Documents folder", os.path.exists(BOARDS) and "Buy milk" in open(BOARDS, encoding="utf-8").read())
     page.js("const s = await import('./js/store.js'), c = Object.values(s.recs).find(r => r.v.todo); s.commit([{ id: c.id, kind: 'card', set: { deleted: true } }])")
+
+    # Real clicks and typing, as a person adds cards.
+    def click(sel):
+        x, y = page.js(f"const r = document.querySelector('{sel}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]")
+        for kind in ("mousePressed", "mouseReleased"): page.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+        time.sleep(.3)
+    TITLES = "return [...document.querySelectorAll('.column .card h3')].map(x => x.textContent)"
+    click(".column .add-card")
+    page.call("Input.insertText", text="Typed one")
+    click(".quick button[type=submit]")
+    page.call("Input.insertText", text="Typed two")
+    for kind in ("keyDown", "keyUp"): page.call("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13, text="\r" if kind == "keyDown" else "")
+    time.sleep(.3)
+    typed = page.js(TITLES)
+    check("Add card adds cards, by button and by Enter", typed == ["Typed one", "Typed two"], typed)
+    page.call("Input.insertText", text="Typed three")
+    click(".quick .row button:nth-child(2)")
+    page.js("press('Add card'); await new Promise(r => setTimeout(r, 200))")
+    typed = page.js(TITLES)
+    check("More details adds the card too", typed == ["Typed one", "Typed two", "Typed three"], typed)
+    page.js("setTimeout(() => { throw new Error('test fault'); }); await new Promise(r => setTimeout(r, 200))")
+    check("a fault shows a message", "test fault" in page.js("return document.body.innerText"))
+    page.js("const s = await import('./js/store.js'); s.commit(Object.values(s.recs).filter(r => /^Typed/.test(r.v.title)).map(r => ({ id: r.id, kind: 'card', set: { deleted: true } }))); document.querySelectorAll('.toast button').forEach(b => b.click())")
+
+    page.js("""const M = await import('./js/model.js'), s = await import('./js/store.js'), b = M.boards(s.recs)[0], c = M.columnsOf(s.recs, b.id).at(-1);
+      s.commit([['Old done', 8], ['New done', 7]].map(([title, n], i) => ({ id: 'aged' + i, kind: 'card', set: { board: b.id, column: c.id, pos: i, title, desc: '', priority: 'low', tags: [], finish: M.localDate(new Date(Date.now() - n * 864e5)) } })));
+      document.querySelector('.hide-old').scrollIntoView(); await new Promise(r => setTimeout(r, 200))""")
+    OLD = "return [document.querySelector('.hide-old').innerText, document.querySelector('.hide-old input').checked, [...document.querySelectorAll('.column:last-of-type .card h3')].map(x => x.textContent).join()]"
+    shot("hide-old")
+    seen = [page.js(OLD)]
+    click(".hide-old input"); seen.append(page.js(OLD)); shot("show-old")
+    click(".hide-old input"); seen.append(page.js(OLD))
+    hid, all_ = ["Hide finished over 7 days ago (1)", True, "New done"], ["Hide finished over 7 days ago", False, "Old done,New done"]
+    check("old finished cards are hidden until the box is unticked", seen == [hid, all_, hid], seen)
+    found = page.js("const type = v => { const x = document.querySelector('.search input'); x.value = v; x.dispatchEvent(new Event('input', { bubbles: true })); }; type('old done'); const t = [...document.querySelectorAll('.board .card h3')].map(x => x.textContent).join(); type(''); return t")
+    check("search finds hidden finished cards", found == "Old done", found)
+    page.js("const s = await import('./js/store.js'); s.commit(['aged0', 'aged1'].map(id => ({ id, kind: 'card', set: { deleted: true } }))); document.querySelector('.board').scrollLeft = 0; await new Promise(r => setTimeout(r, 200))")
 
     # Real right-clicks, sent through the display component.
     def right(sel):
@@ -352,7 +398,7 @@ try:
     check("an unknown first request is refused, so newer clients fall back", mcp.ask("server/discover")["code"] == -32601)
     hello = mcp.ask("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "claude-code", "version": "1"})
     mcp.p.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-    check("connector introduces itself", hello["protocolVersion"] == "2025-06-18" and hello["serverInfo"]["version"] == "1.3.1" and "list_boards" in hello["instructions"], hello["serverInfo"])
+    check("connector introduces itself", hello["protocolVersion"] == "2025-06-18" and hello["serverInfo"]["version"] == "1.4.1" and "list_boards" in hello["instructions"], hello["serverInfo"])
     check("connector survives nonsense", mcp.raw("{nonsense")["error"]["code"] == -32700 and mcp.ask("ping") == {})
     tools = mcp.ask("tools/list")["tools"]
     check("connector lists its tools", len(tools) == 6 and all(t["inputSchema"]["type"] == "object" for t in tools), [t["name"] for t in tools])

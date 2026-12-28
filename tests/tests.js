@@ -288,6 +288,20 @@ await test('Today lists what is late, due today and due soon on boards in use', 
   M.applyChanges(recs, M.archiveChanges(recs, board, true));
   eq(ids(), [[], [], []]);
 });
+await test('cards finished over 7 days ago are hidden, unless their board shows them', () => {
+  const { recs, board, cols, add } = make(), now = new Date(2024, 4, 30, 12, 0);
+  for (const [id, finish, col = 4] of [['old', '2024-05-22'], ['week', '2024-05-23'], ['new', '2024-05-30'], ['elsewhere', '2024-01-01', 0]]) {
+    add(id, cols[col]);
+    M.applyChanges(recs, [{ id, kind: 'card', set: { finish } }]);
+  }
+  add('undated', cols[4]);
+  M.applyChanges(recs, [{ id: 'undated', kind: 'card', set: { finish: null } }]);
+  const hidden = at => M.cardsOfBoard(recs, board).filter(c => M.isTucked(recs, c, at)).map(c => c.id).sort();
+  eq(hidden(now), ['old']);
+  eq(hidden(new Date(Date.now() + 9 * 864e5)), ['new', 'old', 'undated', 'week'], 'no finish date: counted from when it was moved there');
+  M.applyChanges(recs, [{ id: board, kind: 'board', set: { showOld: true } }]);
+  eq([hidden(now), M.isOldFinished(recs, recs.old, now)], [[], true]);
+});
 await test('assistants cannot reach archived cards', () => {
   const t = assistant(), { card } = t.ask('add_card', { board: t.board, title: 'Old' });
   M.applyChanges(t.recs, M.archiveCardChanges([t.recs[card.id]]));
