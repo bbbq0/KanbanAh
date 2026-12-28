@@ -22,6 +22,8 @@ boards from Kanban Tasker.
 - Drag with the mouse, or press and hold on a touch screen. Alt+arrow keys also move the focused card
 - Right-click menus for cards, columns and boards: move, finish, duplicate, archive and more
 - **Today**: everything overdue, due today or due in the next 7 days, across all boards
+- Cards finished over 7 days ago are hidden. Untick **Hide finished over 7 days ago** at the top
+  of a finished column to show them; it applies to that board on all your devices
 - Archive finished cards, one by one or all at once, and restore them from **Archived cards**
 - Search, priority filter, calendar of due dates, light and dark themes, undo for deletions
 - Pick tasks from Microsoft To Do; finishing the card completes the task, and the other way round

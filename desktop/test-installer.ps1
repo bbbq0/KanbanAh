@@ -17,7 +17,7 @@ function Install { (Start-Process "$Out\KanbanAhTest-Setup.exe" "/VERYSILENT /SU
 
 Test-That 'installs without administrator rights' ((Install) -eq 0)
 Test-That 'program, display component and screens are in place' (-not ('KanbanAhTest.exe', 'KanbanAhConnector.exe', 'app\js\tools.json', 'Microsoft.Web.WebView2.Core.dll', 'WebView2Loader.dll', 'WebView2-LICENSE.txt', 'app\js\app.js', 'app\css\style.css' | Where-Object { -not (Test-Path "$dir\$_") }))
-Test-That 'listed under installed apps with its version' ((Get-Entry).DisplayVersion -eq '1.3.2')
+Test-That 'listed under installed apps with its version' ((Get-Entry).DisplayVersion -eq '1.4.0')
 Test-That 'Start menu entry' (Test-Path $link)
 Test-That 'starts with Windows when chosen' ((Get-AutoStart) -eq "`"$dir\KanbanAhTest.exe`" --hidden")
 

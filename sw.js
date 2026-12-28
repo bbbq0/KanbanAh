@@ -1,6 +1,6 @@
 // Lets the app open with no connection. Uses the network when it answers
 // quickly, so uploading new files is all it takes to update the app.
-const CACHE = 'kanbanah-6';
+const CACHE = 'kanbanah-7';
 const FILES = ['./', 'css/style.css', 'js/app.js', 'js/ui.js', 'js/drag.js', 'js/menu.js', 'js/host.js', 'js/setup.js', 'js/api.js', 'js/connect.js', 'js/model.js', 'js/store.js',
   'js/onedrive.js', 'js/todo.js', 'js/file.js', 'js/importer.js', 'js/sqlite.js', 'js/config.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
