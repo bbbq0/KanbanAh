@@ -1,8 +1,8 @@
 // Microsoft To Do: pick open tasks as cards, and keep finished and reopened the same on both sides.
 //
 // A linked card has v.todo (where the task lives, never changed), v.todoDone (whether
-// both sides last agreed it was finished) and v.todoMark (whether the task carries the
-// "Added" category). They sync like any other field, so whichever device sees a
+// both sides last agreed it was finished) and v.todoMark ('note' once the task's notes say
+// it was added; 1.3.0 used a category and wrote true). They sync like any other field, so whichever device sees a
 // difference first settles it.
 import { graph, fail } from './onedrive.js';
 import { newId, localDate, isFinished, groupCards, boards, archivedBoards, finishChanges, reopenChanges } from './model.js';
@@ -11,13 +11,18 @@ const HOST = 'https://graph.microsoft.com/';
 const LISTS = `${HOST}v1.0/me/todo/lists`;
 const taskUrl = (list, id) => `${LISTS}/${encodeURIComponent(list)}/tasks/${encodeURIComponent(id)}`;
 
-/** The category that shows in To Do that a task is on a board. */
-export const MARK = 'Added';
+/** The line in a task's notes that says it is on a board. */
+export const NOTE = 'Added to KanbanAh';
+const OLD_MARK = 'Added'; // the category 1.3.0 used, which the To Do apps do not show
+export const isMarked = task => !!task.body?.content?.includes(NOTE);
+
+// Without this header notes come as plain text, stripped of formatting and even line breaks.
+const AS_HTML = { headers: { Prefer: 'outlook.body-content-type="html"' } };
 
 async function readAll(url, send = graph) {
   const out = [];
   while (url?.startsWith(HOST)) { // the sign-in must never go to another site
-    const res = await send(url);
+    const res = await send(url, AS_HTML);
     if (!res.ok) throw Object.assign(await fail(res, 'Could not read Microsoft To Do'), { status: res.status });
     const body = await res.json();
     out.push(...body.value);
@@ -55,10 +60,11 @@ function plainText(body) {
 
 /** The card fields for one task. */
 export function cardFrom(task, list, items = []) {
-  const notes = [plainText(task.body), items.map(s => `${s.isChecked ? '[x]' : '[ ]'} ${s.displayName}`).join('\n')];
+  const text = plainText(task.body).split('\n').filter(line => line.trim() !== NOTE).join('\n').trim();
+  const notes = [text, items.map(s => `${s.isChecked ? '[x]' : '[ ]'} ${s.displayName}`).join('\n')];
   return {
     title: (task.title ?? '').replace(/\s+/g, ' ').trim() || 'Untitled', desc: notes.filter(Boolean).join('\n\n'),
-    priority: { high: 'high', low: 'low' }[task.importance] ?? 'medium', tags: [...new Set(task.categories ?? [])].filter(c => c !== MARK),
+    priority: { high: 'high', low: 'low' }[task.importance] ?? 'medium', tags: [...new Set(task.categories ?? [])].filter(c => c !== OLD_MARK),
     created: localDate(new Date(task.createdDateTime ?? Date.now())), start: toDay(task.startDateTime), due: toDay(task.dueDateTime),
     dueTime: null, reminder: null, finish: null,
     todo: {
@@ -159,21 +165,41 @@ export function applyPulled(store, found) {
   return moved;
 }
 
-/** Puts the "Added" category on tasks that are on a board, and takes it off when their card is deleted. */
+/**
+ * The body with the note added or removed, or null if it must stay as it is. Notes that
+ * only come as plain text may have lost their formatting, so they are never written back.
+ */
+export function noteBody(body, on) {
+  const html = body?.content ?? '', text = plainText(body);
+  if (text.includes(NOTE) === on) return null;
+  if (!text || text === NOTE) return { contentType: 'text', content: on ? NOTE : '' };
+  if (body.contentType !== 'html') return null;
+  if (!on) return { contentType: 'html', content: html.replace(new RegExp(`<(div|p)\\b[^>]*>\\s*${NOTE}\\s*</\\1>|${NOTE}`), '') };
+  const end = html.toLowerCase().lastIndexOf('</body>'), at = end < 0 ? html.length : end;
+  return { contentType: 'html', content: `${html.slice(0, at)}<div>${NOTE}</div>${html.slice(at)}` };
+}
+
+/**
+ * Notes on tasks that they are on a board, and takes the note away when their card is deleted.
+ * Returns the titles of tasks that could not be noted.
+ */
 export async function mark(store, send = graph) {
-  const linked = linkedTasks(store.recs);
+  const linked = linkedTasks(store.recs), refused = [];
   for (const card of Object.values(store.recs)) {
-    const { todo, todoDone, todoMark } = card.v;
+    const { todo, todoDone, todoMark, title } = card.v;
     if (card.kind !== 'card' || !todo) continue;
-    const on = linked.has(todo.id);
-    if (!!todoMark === on || (on && todoDone)) continue; // finished tasks are not offered again anyway
-    let res = await send(taskUrl(todo.list, todo.id));
+    const on = linked.has(todo.id), want = on && 'note';
+    if ((todoMark || false) === want || (on && todoDone && !todoMark)) continue; // finished tasks are not offered again anyway
+    let res = await send(taskUrl(todo.list, todo.id), AS_HTML);
     if (res.ok) {
-      const old = (await res.json()).categories ?? [];
-      if (old.includes(MARK) !== on) res = await patch(send, todo, { categories: on ? [...old, MARK] : old.filter(c => c !== MARK) });
+      const task = await res.json(), body = noteBody(task.body, on), old = task.categories ?? [];
+      const change = { ...(body && { body }), ...(todoMark === true && old.includes(OLD_MARK) && { categories: old.filter(c => c !== OLD_MARK) }) };
+      if (Object.keys(change).length) res = await patch(send, todo, change);
+      if (on && (!res.ok || (!body && !isMarked(task)))) refused.push(title);
     }
-    // Only a label: if the task is gone or refuses it, carry on rather than hold up syncing.
-    if ([401, 403, 408, 429].includes(res.status) || res.status >= 500) throw await fail(res, 'Could not mark a task in Microsoft To Do');
-    store.commit([{ id: card.id, kind: 'card', set: { todoMark: on } }]);
+    // Only a note: if the task is gone or refuses it, carry on rather than hold up syncing.
+    if ([401, 403, 408, 429].includes(res.status) || res.status >= 500) throw await fail(res, 'Could not add a note in Microsoft To Do');
+    store.commit([{ id: card.id, kind: 'card', set: { todoMark: want } }]);
   }
+  return refused;
 }

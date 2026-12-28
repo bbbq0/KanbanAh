@@ -501,18 +501,33 @@ await test('a card another device already moved is not moved again', async () =>
   const at = t.recs[id].t.pos;
   eq([todo.applyPulled(t.store, found), t.recs[id].t.pos, t.recs[id].v.todoDone], [[], at, true]);
 });
-await test('tasks on a board are marked Added, and unmarked when the card is deleted', async () => {
-  const t = linkedStore(), id = t.add(), f = fakeTodo({ 'T1=': { ...TASK } }), cats = () => f.tasks['T1='].categories;
+await test('tasks on a board say so in their notes, until the card is deleted', async () => {
+  const t = linkedStore(), id = t.add(), f = fakeTodo({ 'T1=': { ...TASK } }), task = () => f.tasks['T1='];
   await f.round(t.store);
   await f.round(t.store);
-  eq([cats(), f.patches.length], [['Home', 'Added'], 1], 'other categories stay');
-  eq(todo.cardFrom(f.tasks['T1='], LIST).tags, ['Home'], 'the mark is not a tag');
+  eq([task().body.content, f.patches.length], [TASK.body.content + '<div>Added to KanbanAh</div>', 1]);
+  eq([todo.isMarked(task()), todo.cardFrom(task(), LIST).desc], [true, 'Two litres\nOat'], 'the note is not copied to cards');
   t.store.commit([{ id, kind: 'card', set: { deleted: true } }]);
   await f.round(t.store);
-  eq([cats(), f.tasks['T1='].status], [['Home'], 'notStarted']);
-  const old = t.add({ id: 'gone' });
-  await todo.mark(t.store, f.send);
-  eq(t.recs[old].v.todoMark, true, 'a missing task does not hold up syncing');
+  eq([task().body.content, task().status, task().categories], [TASK.body.content, 'notStarted', ['Home']]);
+  t.add({ id: 'gone' });
+  eq(await todo.mark(t.store, f.send), [], 'a missing task does not hold up syncing');
+});
+await test('the category 1.3.0 left behind is replaced by the note', async () => {
+  const t = linkedStore(), id = t.add(), f = fakeTodo({ 'T1=': { ...TASK, body: { contentType: 'text', content: '' }, categories: ['Home', 'Added'] } });
+  t.store.commit([{ id, kind: 'card', set: { todoMark: true } }]);
+  await f.round(t.store);
+  eq([f.tasks['T1='].categories, f.tasks['T1='].body, t.recs[id].v.todoMark], [['Home'], { contentType: 'text', content: 'Added to KanbanAh' }, 'note']);
+});
+await test('notes are never written back without their formatting', async () => {
+  const plain = { contentType: 'text', content: 'One Two' }, t = linkedStore(), f = fakeTodo({ 'T1=': { ...TASK, body: plain } });
+  t.add();
+  eq([await todo.mark(t.store, f.send), f.patches, await todo.mark(t.store, f.send)], [['Buy milk'], [], []], 'told once');
+  const full = { contentType: 'html', content: '<html><head></head><BODY><p>Hi <b>you</b></p></BODY></html>' }, on = todo.noteBody(full, true);
+  eq(on.content, '<html><head></head><BODY><p>Hi <b>you</b></p><div>Added to KanbanAh</div></BODY></html>');
+  eq([todo.noteBody(on, false), todo.noteBody(on, true)], [full, null]);
+  eq(todo.noteBody({ contentType: 'html', content: '<p class="x">Hi</p><p class="x">Added to KanbanAh</p>' }, false).content, '<p class="x">Hi</p>', 'rewritten by To Do');
+  eq(todo.noteBody({ contentType: 'html', content: '<html><body>Added to KanbanAh</body></html>' }, false), { contentType: 'text', content: '' });
 });
 
 // ---- Boards file ----
